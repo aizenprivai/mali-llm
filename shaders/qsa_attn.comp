@@ -1,0 +1,126 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+// QSA (Qwen Sparse Attention) decode kernel for Mali-G720 MC7 (local_size_x = 16).
+// Supports head_dim = 256 (16 Q / 2 KV heads, zero-spill 4 vec4s/lane = 16 floats/lane)
+// and generic fallback for any head_dim multiple of 16 (e.g. 32/64/128 in synthetic tests).
+// Attends ONLY over tokens in selected_blocks[1..count] (capped at <= 2048 tokens).
+// Dispatch: gx = n_heads, gy = 1, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  n_heads;
+    uint  n_kv_heads;
+    uint  head_dim;
+    uint  block_size; // 4 tokens per block
+    uint  pos;        // current token index (0-based)
+    float scale;      // 1.0 / sqrt(head_dim)
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QBuf      { vec4    q_cur[]; };
+layout(std430, binding = 1) readonly  buffer KCacheBuf { f16vec4 k_cache[]; };
+layout(std430, binding = 2) readonly  buffer VCacheBuf { f16vec4 v_cache[]; };
+layout(std430, binding = 3) readonly  buffer SelBuf    { uint    sel_blocks[]; }; // [0]=count, [1..]=blk_id
+layout(std430, binding = 4) writeonly buffer OutBuf    { vec4    attn_out[]; };
+
+void main() {
+    uint h    = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    if (h >= pc.n_heads) return;
+
+    uint gqa_ratio  = pc.n_heads / pc.n_kv_heads;
+    uint kv_h       = h / gqa_ratio;
+    uint hd4        = pc.head_dim >> 2u;
+    uint kv_stride4 = pc.n_kv_heads * hd4;
+    uint q_base4    = h * hd4;
+    uint n_sel      = sel_blocks[0];
+    uint seq_len    = pc.pos + 1u;
+
+    if (pc.head_dim == 256u) {
+        // Zero-spill register-resident path for Qwen4 QSA head_dim=256 (4 vec4s/lane x 16 lanes = 256)
+        vec4 q0 = q_cur[q_base4 +  0u + lane];
+        vec4 q1 = q_cur[q_base4 + 16u + lane];
+        vec4 q2 = q_cur[q_base4 + 32u + lane];
+        vec4 q3 = q_cur[q_base4 + 48u + lane];
+        vec4 o0 = vec4(0.0), o1 = vec4(0.0), o2 = vec4(0.0), o3 = vec4(0.0);
+
+        float m_i = -3.402823466e38;
+        float l_i = 0.0;
+        uint kv_off4 = kv_h * 64u + lane;
+
+        for (uint si = 0u; si < n_sel; si++) {
+            uint blk = sel_blocks[1u + si];
+            uint t_start = blk * pc.block_size;
+            uint t_end   = min(t_start + pc.block_size, seq_len);
+            for (uint t = t_start; t < t_end; t++) {
+                uint ki = t * kv_stride4 + kv_off4;
+                float d = dot(q0, vec4(k_cache[ki +  0u]))
+                        + dot(q1, vec4(k_cache[ki + 16u]))
+                        + dot(q2, vec4(k_cache[ki + 32u]))
+                        + dot(q3, vec4(k_cache[ki + 48u]));
+                float score = subgroupAdd(d) * pc.scale;
+                float m_new = max(m_i, score);
+                float alpha = exp(m_i - m_new);
+                float p     = exp(score - m_new);
+                l_i = l_i * alpha + p;
+                m_i = m_new;
+
+                o0 = o0 * alpha + p * vec4(v_cache[ki +  0u]);
+                o1 = o1 * alpha + p * vec4(v_cache[ki + 16u]);
+                o2 = o2 * alpha + p * vec4(v_cache[ki + 32u]);
+                o3 = o3 * alpha + p * vec4(v_cache[ki + 48u]);
+            }
+        }
+
+        float inv_l = 1.0 / l_i;
+        attn_out[q_base4 +  0u + lane] = o0 * inv_l;
+        attn_out[q_base4 + 16u + lane] = o1 * inv_l;
+        attn_out[q_base4 + 32u + lane] = o2 * inv_l;
+        attn_out[q_base4 + 48u + lane] = o3 * inv_l;
+    } else {
+        // Generic path for head_dim in {16, 32, 64, 128}
+        vec4 q_reg[4];
+        vec4 o_reg[4];
+        uint n_vec = (hd4 + 15u) / 16u;
+        for (uint k = 0u; k < n_vec; k++) {
+            uint idx = k * 16u + lane;
+            q_reg[k] = (idx < hd4) ? q_cur[q_base4 + idx] : vec4(0.0);
+            o_reg[k] = vec4(0.0);
+        }
+
+        float m_i = -3.402823466e38;
+        float l_i = 0.0;
+
+        for (uint si = 0u; si < n_sel; si++) {
+            uint blk = sel_blocks[1u + si];
+            uint t_start = blk * pc.block_size;
+            uint t_end   = min(t_start + pc.block_size, seq_len);
+            for (uint t = t_start; t < t_end; t++) {
+                uint kv_base4 = t * kv_stride4 + kv_h * hd4;
+                float dot_acc = 0.0;
+                for (uint k = 0u; k < n_vec; k++) {
+                    uint idx = k * 16u + lane;
+                    if (idx < hd4) dot_acc += dot(q_reg[k], vec4(k_cache[kv_base4 + idx]));
+                }
+                float score = subgroupAdd(dot_acc) * pc.scale;
+                float m_new = max(m_i, score);
+                float alpha = exp(m_i - m_new);
+                float p     = exp(score - m_new);
+                l_i = l_i * alpha + p;
+                m_i = m_new;
+                for (uint k = 0u; k < n_vec; k++) {
+                    uint idx = k * 16u + lane;
+                    if (idx < hd4) o_reg[k] = o_reg[k] * alpha + p * vec4(v_cache[kv_base4 + idx]);
+                }
+            }
+        }
+
+        float inv_l = 1.0 / l_i;
+        for (uint k = 0u; k < n_vec; k++) {
+            uint idx = k * 16u + lane;
+            if (idx < hd4) attn_out[q_base4 + idx] = o_reg[k] * inv_l;
+        }
+    }
+}

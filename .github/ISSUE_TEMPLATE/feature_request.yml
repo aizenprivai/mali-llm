@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new shader optimization, model backend, or CLI/server capability
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation
+      description: Describe the bottleneck, model architecture, or workflow gap.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Outline shader/C changes while keeping zero external C dependencies and clean model decoupling.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Hardware / Memory Constraints
+      placeholder: "Target GPU, subgroupSize, RAM/storage budget, expected impact"

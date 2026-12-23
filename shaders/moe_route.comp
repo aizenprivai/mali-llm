@@ -1,0 +1,77 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+// MoE Top-K Router (256 experts -> top-8) for Mali-G720 MC7 (1 subgroup = 16 lanes).
+// Computes FP32 softmax over num_experts router logits, selects exact top_k experts,
+// optionally renormalizes their weights to sum to 1.0, and writes into a HOST_CACHED
+// buffer so CPU LRU expert_cache reads selected IDs in ~1 microsecond!
+// Dispatch: gx = 1, gy = 1, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint num_experts; // e.g. 256 (<= 512)
+    uint top_k;       // e.g. 8 (<= 16)
+    uint norm_topk;   // 1 = renormalize selected top-k weights to sum=1.0
+} pc;
+
+layout(std430, binding = 0) readonly  buffer LogitsBuf { float logits[]; };
+layout(std430, binding = 1) writeonly buffer OutIdsBuf { uint  top_ids[]; };
+layout(std430, binding = 2) writeonly buffer OutWgtBuf { float top_w[]; };
+
+shared float s_probs[512];
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint N = min(pc.num_experts, 512u);
+
+    // 1. Numerically stable FP32 softmax
+    float mx = -3.402823466e38;
+    for (uint i = lane; i < N; i += 16u) mx = max(mx, logits[i]);
+    mx = subgroupMax(mx);
+
+    float sum_e = 0.0;
+    for (uint i = lane; i < N; i += 16u) {
+        float e = exp(logits[i] - mx);
+        s_probs[i] = e;
+        sum_e += e;
+    }
+    sum_e = subgroupAdd(sum_e);
+    float inv_sum = 1.0 / sum_e;
+
+    for (uint i = lane; i < N; i += 16u) {
+        s_probs[i] *= inv_sum;
+    }
+    barrier();
+
+    // 2. Deterministic exact top-K extraction
+    float w_sum = 0.0;
+    uint  sel_id[16];
+    float sel_w[16];
+
+    for (uint k = 0u; k < pc.top_k; k++) {
+        float bv = -1.0;
+        uint  bi = 0u;
+        for (uint i = lane; i < N; i += 16u) {
+            float p = s_probs[i];
+            if (p > bv) { bv = p; bi = i; }
+        }
+        float gm = subgroupMax(bv);
+        uint cand = (bv == gm) ? bi : 0xFFFFFFFFu;
+        uint win  = subgroupMin(cand);
+        if (lane == 0u) {
+            sel_id[k] = win;
+            sel_w[k]  = gm;
+            w_sum    += gm;
+            s_probs[win] = -1.0;
+        }
+        barrier();
+    }
+
+    if (lane == 0u) {
+        float norm = (pc.norm_topk != 0u && w_sum > 0.0) ? (1.0 / w_sum) : 1.0;
+        for (uint k = 0u; k < pc.top_k; k++) {
+            top_ids[k] = sel_id[k];
+            top_w[k]   = sel_w[k] * norm;
+        }
+    }
+}

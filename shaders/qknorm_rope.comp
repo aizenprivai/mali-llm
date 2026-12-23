@@ -1,0 +1,170 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+// Fused per-head QK-Norm + split-half RoPE + FP16 KV cache append.
+// 1 subgroup (16 lanes on Mali-G720) per head.
+// Dispatch: gx = n_heads + n_kv_heads, gy = batch_size (1 for decode, T for prefill), gz = 1.
+//   wid <  n_heads: Q head h = wid -> RMSNorm(q_norm) -> RoPE -> q_buf (in-place)
+//   wid >= n_heads: K head kvh = wid - n_heads -> RMSNorm(k_norm) -> RoPE -> k_cache[pos+b]
+//                   AND copies v_buf[b, kvh] -> v_cache[pos+b] (FP16).
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  n_heads;
+    uint  n_kv_heads;
+    uint  head_dim;
+    uint  pos;         // starting token position; token b is at (pos + b)
+    float rope_theta;
+    float eps;
+} pc;
+
+layout(std430, binding = 0)           buffer QBuf      { float     q_buf[]; };
+layout(std430, binding = 1) readonly  buffer KBuf      { float     k_buf[]; };
+layout(std430, binding = 2) readonly  buffer VBuf      { float     v_buf[]; };
+layout(std430, binding = 3) readonly  buffer QNormBuf  { float     q_norm[]; };
+layout(std430, binding = 4) readonly  buffer KNormBuf  { float     k_norm[]; };
+layout(std430, binding = 5) writeonly buffer KCacheBuf { float16_t k_cache[]; };
+layout(std430, binding = 6) writeonly buffer VCacheBuf { float16_t v_cache[]; };
+
+void main() {
+    uint wid  = gl_WorkGroupID.x;
+    uint b    = gl_WorkGroupID.y;
+    uint lane = gl_LocalInvocationID.x;
+    uint cur_pos  = pc.pos + b;
+    uint half_dim = pc.head_dim >> 1u;
+
+    if (wid < pc.n_heads) {
+        // ---- Query head ----
+        uint q_stride = pc.n_heads * pc.head_dim;
+        uint base = b * q_stride + wid * pc.head_dim;
+
+        if (pc.head_dim == 128u) {
+            // Unrolled register path: 4 pairs per lane (16 * 4 = 64 pairs = 128 dims)
+            uint i0 = lane;
+            uint i1 = lane + 16u;
+            uint i2 = lane + 32u;
+            uint i3 = lane + 48u;
+
+            vec4 a0 = vec4(q_buf[base + i0], q_buf[base + i1], q_buf[base + i2], q_buf[base + i3]);
+            vec4 a1 = vec4(q_buf[base + i0 + 64u], q_buf[base + i1 + 64u],
+                           q_buf[base + i2 + 64u], q_buf[base + i3 + 64u]);
+
+            float ss = subgroupAdd(dot(a0, a0) + dot(a1, a1));
+            float inv_rms = inversesqrt(ss * (1.0 / 128.0) + pc.eps);
+
+            vec4 w0 = vec4(q_norm[i0], q_norm[i1], q_norm[i2], q_norm[i3]) * inv_rms;
+            vec4 w1 = vec4(q_norm[i0 + 64u], q_norm[i1 + 64u],
+                           q_norm[i2 + 64u], q_norm[i3 + 64u]) * inv_rms;
+            a0 *= w0;
+            a1 *= w1;
+
+            float fpos = float(cur_pos);
+            vec4 exp_v = vec4(float(2u * i0), float(2u * i1), float(2u * i2), float(2u * i3)) * (1.0 / 128.0);
+            vec4 ang   = fpos / pow(vec4(pc.rope_theta), exp_v);
+            vec4 c     = cos(ang);
+            vec4 s     = sin(ang);
+
+            vec4 r0 = a0 * c - a1 * s;
+            vec4 r1 = a1 * c + a0 * s;
+
+            q_buf[base + i0] = r0.x; q_buf[base + i0 + 64u] = r1.x;
+            q_buf[base + i1] = r0.y; q_buf[base + i1 + 64u] = r1.y;
+            q_buf[base + i2] = r0.z; q_buf[base + i2 + 64u] = r1.z;
+            q_buf[base + i3] = r0.w; q_buf[base + i3 + 64u] = r1.w;
+        } else {
+            float ss = 0.0;
+            for (uint i = lane; i < half_dim; i += 16u) {
+                float v0 = q_buf[base + i];
+                float v1 = q_buf[base + i + half_dim];
+                ss += v0 * v0 + v1 * v1;
+            }
+            ss = subgroupAdd(ss);
+            float inv_rms = inversesqrt(ss / float(pc.head_dim) + pc.eps);
+
+            for (uint i = lane; i < half_dim; i += 16u) {
+                float x0 = q_buf[base + i] * inv_rms * q_norm[i];
+                float x1 = q_buf[base + i + half_dim] * inv_rms * q_norm[i + half_dim];
+                float freq = 1.0 / pow(pc.rope_theta, float(2u * i) / float(pc.head_dim));
+                float ang  = float(cur_pos) * freq;
+                float c = cos(ang), s = sin(ang);
+                q_buf[base + i]            = x0 * c - x1 * s;
+                q_buf[base + i + half_dim] = x1 * c + x0 * s;
+            }
+        }
+    } else {
+        // ---- Key head + Value FP16 cache append ----
+        uint kvh = wid - pc.n_heads;
+        if (kvh >= pc.n_kv_heads) return;
+
+        uint kv_stride = pc.n_kv_heads * pc.head_dim;
+        uint src_base  = b * kv_stride + kvh * pc.head_dim;
+        uint dst_base  = cur_pos * kv_stride + kvh * pc.head_dim;
+
+        if (pc.head_dim == 128u) {
+            uint i0 = lane;
+            uint i1 = lane + 16u;
+            uint i2 = lane + 32u;
+            uint i3 = lane + 48u;
+
+            vec4 a0 = vec4(k_buf[src_base + i0], k_buf[src_base + i1],
+                           k_buf[src_base + i2], k_buf[src_base + i3]);
+            vec4 a1 = vec4(k_buf[src_base + i0 + 64u], k_buf[src_base + i1 + 64u],
+                           k_buf[src_base + i2 + 64u], k_buf[src_base + i3 + 64u]);
+
+            float ss = subgroupAdd(dot(a0, a0) + dot(a1, a1));
+            float inv_rms = inversesqrt(ss * (1.0 / 128.0) + pc.eps);
+
+            vec4 w0 = vec4(k_norm[i0], k_norm[i1], k_norm[i2], k_norm[i3]) * inv_rms;
+            vec4 w1 = vec4(k_norm[i0 + 64u], k_norm[i1 + 64u],
+                           k_norm[i2 + 64u], k_norm[i3 + 64u]) * inv_rms;
+            a0 *= w0;
+            a1 *= w1;
+
+            float fpos = float(cur_pos);
+            vec4 exp_v = vec4(float(2u * i0), float(2u * i1), float(2u * i2), float(2u * i3)) * (1.0 / 128.0);
+            vec4 ang   = fpos / pow(vec4(pc.rope_theta), exp_v);
+            vec4 c     = cos(ang);
+            vec4 s     = sin(ang);
+
+            vec4 r0 = a0 * c - a1 * s;
+            vec4 r1 = a1 * c + a0 * s;
+
+            k_cache[dst_base + i0] = float16_t(r0.x); k_cache[dst_base + i0 + 64u] = float16_t(r1.x);
+            k_cache[dst_base + i1] = float16_t(r0.y); k_cache[dst_base + i1 + 64u] = float16_t(r1.y);
+            k_cache[dst_base + i2] = float16_t(r0.z); k_cache[dst_base + i2 + 64u] = float16_t(r1.z);
+            k_cache[dst_base + i3] = float16_t(r0.w); k_cache[dst_base + i3 + 64u] = float16_t(r1.w);
+
+            v_cache[dst_base + i0] = float16_t(v_buf[src_base + i0]);
+            v_cache[dst_base + i1] = float16_t(v_buf[src_base + i1]);
+            v_cache[dst_base + i2] = float16_t(v_buf[src_base + i2]);
+            v_cache[dst_base + i3] = float16_t(v_buf[src_base + i3]);
+            v_cache[dst_base + i0 + 64u] = float16_t(v_buf[src_base + i0 + 64u]);
+            v_cache[dst_base + i1 + 64u] = float16_t(v_buf[src_base + i1 + 64u]);
+            v_cache[dst_base + i2 + 64u] = float16_t(v_buf[src_base + i2 + 64u]);
+            v_cache[dst_base + i3 + 64u] = float16_t(v_buf[src_base + i3 + 64u]);
+        } else {
+            float ss = 0.0;
+            for (uint i = lane; i < half_dim; i += 16u) {
+                float v0 = k_buf[src_base + i];
+                float v1 = k_buf[src_base + i + half_dim];
+                ss += v0 * v0 + v1 * v1;
+            }
+            ss = subgroupAdd(ss);
+            float inv_rms = inversesqrt(ss / float(pc.head_dim) + pc.eps);
+
+            for (uint i = lane; i < half_dim; i += 16u) {
+                float x0 = k_buf[src_base + i] * inv_rms * k_norm[i];
+                float x1 = k_buf[src_base + i + half_dim] * inv_rms * k_norm[i + half_dim];
+                float freq = 1.0 / pow(pc.rope_theta, float(2u * i) / float(pc.head_dim));
+                float ang  = float(cur_pos) * freq;
+                float c = cos(ang), s = sin(ang);
+                k_cache[dst_base + i]            = float16_t(x0 * c - x1 * s);
+                k_cache[dst_base + i + half_dim] = float16_t(x1 * c + x0 * s);
+                v_cache[dst_base + i]            = float16_t(v_buf[src_base + i]);
+                v_cache[dst_base + i + half_dim] = float16_t(v_buf[src_base + i + half_dim]);
+            }
+        }
+    }
+}

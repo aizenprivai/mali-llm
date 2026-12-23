@@ -1,0 +1,48 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+// Lightweight FP32 MatVec for small high-precision projections in Qwen4:
+//   mode == 0: y[row] = dot(W[row, :], x[:])                       (MoE router logits [256 x 2048])
+//   mode == 1: DeltaNet decay[h] = exp(-softplus(dot(Wa[h], x) + bias[h]))
+//   mode == 2: DeltaNet beta[h]  = sigmoid(dot(Wb[h], x) + bias[h])
+// 1 subgroup (16 lanes) per output row; Dispatch: gx = M, gy = 1, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint K;
+    uint mode; // 0 = linear, 1 = deltanet decay in (0,1], 2 = sigmoid beta in (0,1)
+} pc;
+
+layout(std430, binding = 0) readonly  buffer WBuf    { vec4  W[]; };
+layout(std430, binding = 1) readonly  buffer BiasBuf { float bias[]; };
+layout(std430, binding = 2) readonly  buffer XBuf    { vec4  x[]; };
+layout(std430, binding = 3) writeonly buffer YBuf    { float y[]; };
+
+void main() {
+    uint row  = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    if (row >= pc.M) return;
+
+    uint k4   = pc.K >> 2u;
+    uint base = row * k4;
+    float acc = 0.0;
+    for (uint i = lane; i < k4; i += 16u) {
+        acc += dot(W[base + i], x[i]);
+    }
+    acc = subgroupAdd(acc);
+
+    if (lane == 0u) {
+        if (pc.mode == 0u) {
+            y[row] = acc;
+        } else if (pc.mode == 1u) {
+            float v = acc + bias[row];
+            // Numerically stable softplus(v) = log(1 + exp(v))
+            float sp = (v > 20.0) ? v : log(1.0 + exp(v));
+            y[row] = exp(-sp);
+        } else {
+            float v = acc + bias[row];
+            y[row] = 1.0 / (1.0 + exp(-v));
+        }
+    }
+}

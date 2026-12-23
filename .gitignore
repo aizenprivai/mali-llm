@@ -1,0 +1,44 @@
+# Compiled binaries, objects, and dependency files
+mali-llm
+bench_q4
+test_*
+*.o
+*.d
+*.a
+*.so
+*.dylib
+*.exe
+build/
+
+# Compiled SPIR-V shaders
+shaders/*.spv
+
+# Model weights, tokenizers, caches, and temp directories (never commit)
+*.bin
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.onnx
+.hf_cache/
+.tmp_gguf/
+models/
+qwen4_mali/
+qwen4_hot_experts.bin
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Logs, editor swap files, and OS metadata
+*.log
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+compile_commands.json

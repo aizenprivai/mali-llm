@@ -1,0 +1,100 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+
+// Hyper-Connections / 4-Branch Gated Residual Stream + Fused RMSNorm (8 subgroups x 16 lanes).
+// Maintains H[4, dim] residual branches (for dim=2048: 4 * 2048 * 4B = 32 KB).
+//
+// mode == 0 (EXPAND):  H[b, i] = x[i] for b in 0..3
+// mode == 1 (PREMIX):  h_in[i] = sum_b alpha[b] * H[b, i]; y[i] = rmsnorm(h_in, w)
+//                      where alpha[0..3] are stored in gates[0..3]
+// mode == 2 (POSTMIX): H_new[b, i] = sum_c M[b*4 + c] * H[c, i] + beta[b] * r[i]
+//                      where M[0..15] = gates[4..19], beta[0..3] = gates[20..23]
+// mode == 3 (COLLAPSE+FINAL_LN): x[i] = sum_b alpha[b] * H[b, i]; y[i] = rmsnorm(x, w)
+// Dispatch: gx = 1, gy = 1, gz = 1.
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  dim;
+    float eps;
+    uint  mode;
+    uint  n_branches; // 4
+} pc;
+
+layout(std430, binding = 0)           buffer HBuf     { vec4  h[]; };      // [4, dim/4]
+layout(std430, binding = 1) readonly  buffer RBuf     { vec4  r[]; };      // [dim/4] (x or layer output)
+layout(std430, binding = 2) readonly  buffer WBuf     { vec4  w[]; };      // [dim/4] (RMSNorm weight)
+layout(std430, binding = 3) readonly  buffer GatesBuf { float gates[]; };  // [24]: alpha[4], M[16], beta[4]
+layout(std430, binding = 4) writeonly buffer YBuf     { vec4  y[]; };      // [dim/4]
+
+shared float s_partial[8];
+shared float s_inv_rms;
+
+void main() {
+    uint tid   = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    uint sg_id = gl_LocalInvocationID.y;
+    uint lane  = gl_LocalInvocationID.x;
+    uint dim4  = pc.dim >> 2u;
+
+    if (pc.mode == 0u) {
+        // Expand single embedding vector r[] -> all 4 branches
+        for (uint i = tid; i < dim4; i += 128u) {
+            vec4 v = r[i];
+            h[0u * dim4 + i] = v;
+            h[1u * dim4 + i] = v;
+            h[2u * dim4 + i] = v;
+            h[3u * dim4 + i] = v;
+        }
+        return;
+    }
+
+    if (pc.mode == 2u) {
+        // Post-mix 4x4 branch transform + gated injection of layer output r[]
+        float m00 = gates[ 4], m01 = gates[ 5], m02 = gates[ 6], m03 = gates[ 7];
+        float m10 = gates[ 8], m11 = gates[ 9], m12 = gates[10], m13 = gates[11];
+        float m20 = gates[12], m21 = gates[13], m22 = gates[14], m23 = gates[15];
+        float m30 = gates[16], m31 = gates[17], m32 = gates[18], m33 = gates[19];
+        float b0  = gates[20], b1  = gates[21], b2  = gates[22], b3  = gates[23];
+
+        for (uint i = tid; i < dim4; i += 128u) {
+            vec4 h0 = h[0u * dim4 + i];
+            vec4 h1 = h[1u * dim4 + i];
+            vec4 h2 = h[2u * dim4 + i];
+            vec4 h3 = h[3u * dim4 + i];
+            vec4 rv = r[i];
+
+            h[0u * dim4 + i] = m00*h0 + m01*h1 + m02*h2 + m03*h3 + b0*rv;
+            h[1u * dim4 + i] = m10*h0 + m11*h1 + m12*h2 + m13*h3 + b1*rv;
+            h[2u * dim4 + i] = m20*h0 + m21*h1 + m22*h2 + m23*h3 + b2*rv;
+            h[3u * dim4 + i] = m30*h0 + m31*h1 + m32*h2 + m33*h3 + b3*rv;
+        }
+        return;
+    }
+
+    // mode == 1 (PREMIX + RMSNorm) or mode == 3 (COLLAPSE + FINAL_LN)
+    float a0 = gates[0], a1 = gates[1], a2 = gates[2], a3 = gates[3];
+    float ss = 0.0;
+    for (uint i = tid; i < dim4; i += 128u) {
+        vec4 v = a0 * h[0u * dim4 + i] + a1 * h[1u * dim4 + i]
+               + a2 * h[2u * dim4 + i] + a3 * h[3u * dim4 + i];
+        ss += dot(v, v);
+    }
+
+    ss = subgroupAdd(ss);
+    if (lane == 0u) s_partial[sg_id] = ss;
+    barrier();
+
+    if (sg_id == 0u) {
+        float val = (lane < 8u) ? s_partial[lane] : 0.0;
+        float tot = subgroupAdd(val);
+        if (lane == 0u) s_inv_rms = inversesqrt(tot / float(pc.dim) + pc.eps);
+    }
+    barrier();
+
+    float inv_rms = s_inv_rms;
+    for (uint i = tid; i < dim4; i += 128u) {
+        vec4 v = a0 * h[0u * dim4 + i] + a1 * h[1u * dim4 + i]
+               + a2 * h[2u * dim4 + i] + a3 * h[3u * dim4 + i];
+        y[i] = (v * inv_rms) * w[i];
+    }
+}

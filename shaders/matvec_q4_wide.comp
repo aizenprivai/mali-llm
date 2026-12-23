@@ -1,0 +1,94 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+// Wide-K Split-K=4 Q4_0 matvec for Mali-G720 (4 subgroups x 16 lanes = 64 threads / 4 rows).
+// Excels on wide projections where M is moderate and K >= 4096 (o_proj [2560x4096], down_proj [2560x9728]).
+// Shares identical descriptor bindings and push constants with matvec_q4.comp.
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint num_blocks;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QuantsBuf { uvec4     quants[]; };
+layout(std430, binding = 1) readonly  buffer ScalesBuf { float16_t scales[]; };
+layout(std430, binding = 2) readonly  buffer InputBuf  { vec4      x[]; };
+layout(std430, binding = 3) writeonly buffer OutputBuf { float     y[]; };
+
+shared vec4 s_acc[4];
+
+float16_t dot_u32_f16(uint p, f16vec4 a, f16vec4 b) {
+    f16vec4 w0 = f16vec4(
+        float16_t((p >>  0u) & 0xFu),
+        float16_t((p >>  4u) & 0xFu),
+        float16_t((p >>  8u) & 0xFu),
+        float16_t((p >> 12u) & 0xFu)
+    );
+    f16vec4 w1 = f16vec4(
+        float16_t((p >> 16u) & 0xFu),
+        float16_t((p >> 20u) & 0xFu),
+        float16_t((p >> 24u) & 0xFu),
+        float16_t((p >> 28u) & 0xFu)
+    );
+    return dot(w0, a) + dot(w1, b);
+}
+
+void main() {
+    uint base_row = gl_WorkGroupID.y * 4u;
+    uint lane     = gl_LocalInvocationID.x;
+    uint sg       = gl_LocalInvocationID.y;
+    uint tid      = sg * 16u + lane;
+    vec4 acc      = vec4(0.0);
+
+    for (uint b = tid; b < pc.num_blocks; b += 64u) {
+        uint xb = b * 8u;
+        f16vec4 x0 = f16vec4(x[xb + 0u]); f16vec4 x1 = f16vec4(x[xb + 1u]);
+        f16vec4 x2 = f16vec4(x[xb + 2u]); f16vec4 x3 = f16vec4(x[xb + 3u]);
+        f16vec4 x4 = f16vec4(x[xb + 4u]); f16vec4 x5 = f16vec4(x[xb + 5u]);
+        f16vec4 x6 = f16vec4(x[xb + 6u]); f16vec4 x7 = f16vec4(x[xb + 7u]);
+
+        f16vec4 mx = max(max(max(abs(x0), abs(x1)), max(abs(x2), abs(x3))),
+                         max(max(abs(x4), abs(x5)), max(abs(x6), abs(x7))));
+        float16_t bmax = max(max(mx.x, mx.y), max(mx.z, mx.w));
+        float bx_scale = 1.0;
+        if (bmax > float16_t(128.0)) {
+            bx_scale = float(bmax) * (1.0 / 128.0);
+            float16_t inv_bx = float16_t(1.0 / bx_scale);
+            x0 *= inv_bx; x1 *= inv_bx; x2 *= inv_bx; x3 *= inv_bx;
+            x4 *= inv_bx; x5 *= inv_bx; x6 *= inv_bx; x7 *= inv_bx;
+        }
+
+        f16vec4 xs = (x0 + x1) + (x2 + x3) + (x4 + x5) + (x6 + x7);
+        float16_t x_bias = float16_t(8.0) * ((xs.x + xs.y) + (xs.z + xs.w));
+
+        for (uint i = 0u; i < 4u; i++) {
+            uint row = base_row + i;
+            if (row < pc.M) {
+                uint idx = row * pc.num_blocks + b;
+                uvec4 q = quants[idx];
+                float16_t s = dot_u32_f16(q.x, x0, x1)
+                            + dot_u32_f16(q.y, x2, x3)
+                            + dot_u32_f16(q.z, x4, x5)
+                            + dot_u32_f16(q.w, x6, x7)
+                            - x_bias;
+                acc[i] += (float(s) * float(scales[idx])) * bx_scale;
+            }
+        }
+    }
+
+    acc = subgroupAdd(acc);
+    if (lane == 0u) s_acc[sg] = acc;
+    barrier();
+
+    if (sg == 0u && lane == 0u) {
+        vec4 tot = s_acc[0] + s_acc[1] + s_acc[2] + s_acc[3];
+        for (uint i = 0u; i < 4u; i++) {
+            if (base_row + i < pc.M) {
+                y[base_row + i] = tot[i];
+            }
+        }
+    }
+}

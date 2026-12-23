@@ -1,0 +1,37 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+
+// 1 subgroup (16 lanes on Mali-G720) per vector.
+// Dispatch gx = num_vecs (1 for hidden state dim=2560; n_heads / n_kv_heads for QK-Norm head_dim=128).
+// Supports both out-of-place (x != y) and in-place (x == y).
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  dim;
+    float eps;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer InBuf  { float x[]; };
+layout(std430, binding = 1) readonly  buffer WgtBuf { float w[]; };
+layout(std430, binding = 2) writeonly buffer OutBuf { float y[]; };
+
+void main() {
+    uint vec_idx = gl_WorkGroupID.x;
+    uint lane    = gl_LocalInvocationID.x;
+    uint base    = vec_idx * pc.dim;
+
+    float ss = 0.0;
+    for (uint i = lane; i < pc.dim; i += 16u) {
+        float v = x[base + i];
+        ss += v * v;
+    }
+    ss = subgroupAdd(ss);
+    float inv_rms = inversesqrt(ss / float(pc.dim) + pc.eps);
+
+    subgroupBarrier();
+
+    for (uint i = lane; i < pc.dim; i += 16u) {
+        y[base + i] = x[base + i] * inv_rms * w[i];
+    }
+}

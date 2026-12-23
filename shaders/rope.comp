@@ -1,0 +1,35 @@
+#version 450
+
+// In-place NeoX / Qwen3 split-half RoPE:
+// Pairs (i, i + head_dim/2) for i in [0, head_dim/2).
+// Dispatch: gx = (head_dim/2 + 15) / 16, gy = num_heads, gz = 1
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  num_heads;
+    uint  head_dim;
+    uint  pos;
+    float rope_theta;
+} pc;
+
+layout(std430, binding = 0) buffer DataBuf { float data[]; };
+
+void main() {
+    uint half_dim = pc.head_dim >> 1u;
+    uint i = gl_GlobalInvocationID.x;
+    uint h = gl_WorkGroupID.y;
+    if (i >= half_dim || h >= pc.num_heads) return;
+
+    float exponent = float(2u * i) / float(pc.head_dim);
+    float freq     = 1.0 / pow(pc.rope_theta, exponent);
+    float angle    = float(pc.pos) * freq;
+    float c        = cos(angle);
+    float s        = sin(angle);
+
+    uint base = h * pc.head_dim;
+    float x0  = data[base + i];
+    float x1  = data[base + i + half_dim];
+
+    data[base + i]            = x0 * c - x1 * s;
+    data[base + i + half_dim] = x1 * c + x0 * s;
+}

@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a crash, numerical mismatch, shader compilation error, or server issue
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device, SoC & GPU
+      placeholder: "e.g., Xiaomi 15T / Dimensity 8400-Ultra / Mali-G720 MC7"
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Vulkan Driver & Subgroup Info
+      description: Paste the `[vk]` startup line printed by `mali-llm`.
+      placeholder: "[vk] Mali-G720 MC7 | subgroup=16 | maxSSBO=2.00 GB | fp16=1 | sdot=1 | tsBits=64 (76.9ns)"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model & Format
+      placeholder: "e.g., Qwen3-4B (MALI v1 Q4_0) or synthetic MALI v2"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact Command / Request
+      render: bash
+      placeholder: "./mali-llm -m qwen3_4b_q4.bin -p \"...\" -n 64 --temp 0"
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Include stdout/stderr, `--profile` output, or `NaN`/output divergence details.
+    validations:
+      required: true

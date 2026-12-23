@@ -1,0 +1,47 @@
+#version 450
+
+// GQA-Shared FlashDecoding Pass 2: combine num_splits partial softmax outputs (head_dim == 128).
+// Dispatch: gx = n_heads, gy = 1, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint n_heads;
+    uint num_splits;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer PartOBuf  { vec4 part_o[]; };
+layout(std430, binding = 1) readonly  buffer PartMLBuf { vec2 part_ml[]; };
+layout(std430, binding = 2) writeonly buffer OutBuf    { vec4 attn_out[]; };
+
+void main() {
+    uint h    = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    if (h >= pc.n_heads) return;
+
+    float m_glob = -3.402823466e38;
+    for (uint s = 0u; s < pc.num_splits; s++) {
+        vec2 ml = part_ml[s * pc.n_heads + h];
+        if (ml.y > 0.0) m_glob = max(m_glob, ml.x);
+    }
+
+    vec4 o0 = vec4(0.0);
+    vec4 o1 = vec4(0.0);
+    float l_glob = 0.0;
+
+    for (uint s = 0u; s < pc.num_splits; s++) {
+        uint slot = s * pc.n_heads + h;
+        vec2 ml = part_ml[slot];
+        if (ml.y > 0.0) {
+            float w = exp(ml.x - m_glob);
+            l_glob += w * ml.y;
+            uint po_base = slot * 32u;
+            o0 += w * part_o[po_base + lane];
+            o1 += w * part_o[po_base + 16u + lane];
+        }
+    }
+
+    float inv_l = 1.0 / l_glob;
+    uint out_base = h * 32u;
+    attn_out[out_base + lane]       = o0 * inv_l;
+    attn_out[out_base + 16u + lane] = o1 * inv_l;
+}

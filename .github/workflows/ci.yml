@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Guard against large files and forbidden artifacts
+        run: |
+          set -euo pipefail
+          # Reject any tracked file > 5 MB
+          LARGE=$(git ls-files -z | xargs -0 -I{} sh -c 'sz=$(stat -c%s "{}"); [ "$sz" -gt 5242880 ] && echo "{} ($sz bytes)"' || true)
+          if [ -n "$LARGE" ]; then
+            echo "ERROR: Tracked file(s) exceed 5 MB limit:"
+            echo "$LARGE"
+            exit 1
+          fi
+          # Reject accidentally committed model weights, SPIR-V, or object files
+          BAD=$(git ls-files '*.gguf' '*.safetensors' '*.spv' '*.o' 'qwen*.bin' '*.pt' '*.pth' || true)
+          if [ -n "$BAD" ]; then
+            echo "ERROR: Forbidden binary/weight artifact(s) tracked in git:"
+            echo "$BAD"
+            exit 1
+          fi
+          echo "Hygiene guard passed."
+
+      - name: Install build tools (clang, glslc, Vulkan headers, numpy)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang make glslc libvulkan-dev python3 python3-numpy
+
+      - name: Check Python packer syntax and offline Q4_0 / GGUF unit tests
+        run: |
+          python3 -m py_compile packer/*.py
+          python3 - <<'EOF'
+          import os, struct, sys, tempfile
+          import numpy as np
+          sys.path.insert(0, "packer")
+          import pack_qwen3 as p3
+          import pack_qwen4 as p4
+
+          # 1. Verify Q4_0 quantize round-trip (pack_qwen3)
+          rng = np.random.default_rng(7)
+          w = rng.normal(0.0, 0.2, (32, 64)).astype(np.float32)
+          packed, scales = p3.quantize_q4_0_split(w)
+          assert packed.shape == (32, 2, 4) and scales.shape == (32, 2)
+
+          # 2. Verify lossless GGML Q4_0 -> MALI split repacker (pack_qwen4)
+          M, K = 32, 64
+          nb = K // 32
+          raw = bytearray()
+          exp = np.zeros((M, K), dtype=np.float32)
+          for r in range(M):
+              for b in range(nb):
+                  blk = rng.normal(0.0, 0.5, 32).astype(np.float32)
+                  d16 = np.float16(np.max(np.abs(blk)) / 7.0)
+                  d = float(d16)
+                  q = np.clip(np.round(blk / d) + 8.0, 0, 15).astype(np.uint8)
+                  raw += struct.pack("<H", int(d16.view(np.uint16)))
+                  raw += (q[:16] | (q[16:] << 4)).tobytes()
+                  exp[r, b*32:(b+1)*32] = (q.astype(np.float32) - 8.0) * d
+          qm, sm = p4.repack_ggml_q4_0_to_mali_split(bytes(raw), M, K)
+          qb = qm.view(np.uint8).reshape(M, nb, 16)
+          deq = np.zeros((M, nb, 32), dtype=np.float32)
+          deq[:, :, 0::2] = (qb & 0xF).astype(np.float32) - 8.0
+          deq[:, :, 1::2] = ((qb >> 4) & 0xF).astype(np.float32) - 8.0
+          err = float(np.max(np.abs((deq * sm.astype(np.float32)[..., None]).reshape(M, K) - exp)))
+          assert err == 0.0, f"repack err={err}"
+
+          # 3. Verify GGUF v3 parser
+          def wstr(s):
+              b = s.encode("utf-8")
+              return struct.pack("<Q", len(b)) + b
+          with tempfile.NamedTemporaryFile(suffix=".gguf", delete=False) as tf:
+              gpath = tf.name
+              tf.write(struct.pack("<4sIQQ", b"GGUF", 3, 1, 1))
+              tf.write(wstr("general.architecture") + struct.pack("<I", 8) + wstr("qwen4moe"))
+              tf.write(wstr("blk.0.ffn_gate_exps.weight") + struct.pack("<IQQIQ", 2, K, M, 2, 0))
+              rem = tf.tell() % 32
+              if rem:
+                  tf.write(b"\x00" * (32 - rem))
+              tf.write(raw)
+          try:
+              gr = p4.GGUFReader(gpath)
+              assert gr.version == 3 and gr.kv["general.architecture"] == "qwen4moe"
+              assert "blk.0.ffn_gate_exps.weight" in gr.tensors
+          finally:
+              os.remove(gpath)
+          print("Packer offline checks passed.")
+          EOF
+
+      - name: Compile all 20 Vulkan 1.3 shaders and C11 binaries (-Werror)
+        run: |
+          make clean
+          make CFLAGS="-std=c11 -O3 -Wall -Wextra -Werror"
+          ls -lh mali-llm bench_q4 shaders/*.spv

@@ -1,0 +1,90 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+// QSA fused per-head QK-Norm + Partial RoPE (e.g. rope_dim=64 out of head_dim=256) + FP16 KV append.
+// 1 subgroup (16 lanes) per head.
+// Dispatch: gx = n_heads + n_kv_heads, gy = 1, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  n_heads;
+    uint  n_kv_heads;
+    uint  head_dim;    // e.g. 256
+    uint  rope_dim;    // e.g. 64 (must be <= head_dim, even)
+    uint  pos;
+    float rope_theta;
+    float eps;
+} pc;
+
+layout(std430, binding = 0)           buffer QBuf      { float     q_buf[]; };
+layout(std430, binding = 1) readonly  buffer KBuf      { float     k_buf[]; };
+layout(std430, binding = 2) readonly  buffer VBuf      { float     v_buf[]; };
+layout(std430, binding = 3) readonly  buffer QNormBuf  { float     q_norm[]; };
+layout(std430, binding = 4) readonly  buffer KNormBuf  { float     k_norm[]; };
+layout(std430, binding = 5) writeonly buffer KCacheBuf { float16_t k_cache[]; };
+layout(std430, binding = 6) writeonly buffer VCacheBuf { float16_t v_cache[]; };
+
+void main() {
+    uint wid  = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint half_rope = pc.rope_dim >> 1u;
+
+    if (wid < pc.n_heads) {
+        uint base = wid * pc.head_dim;
+        float ss = 0.0;
+        for (uint d = lane; d < pc.head_dim; d += 16u) {
+            float v = q_buf[base + d];
+            ss += v * v;
+        }
+        ss = subgroupAdd(ss);
+        float inv_rms = inversesqrt(ss / float(pc.head_dim) + pc.eps);
+
+        // Partial RoPE on [0 .. rope_dim)
+        for (uint i = lane; i < half_rope; i += 16u) {
+            float x0 = q_buf[base + i] * inv_rms * q_norm[i];
+            float x1 = q_buf[base + i + half_rope] * inv_rms * q_norm[i + half_rope];
+            float freq = 1.0 / pow(pc.rope_theta, float(2u * i) / float(pc.rope_dim));
+            float ang  = float(pc.pos) * freq;
+            float c = cos(ang), s = sin(ang);
+            q_buf[base + i]             = x0 * c - x1 * s;
+            q_buf[base + i + half_rope] = x1 * c + x0 * s;
+        }
+        // Pass-through RMSNorm on [rope_dim .. head_dim)
+        for (uint d = pc.rope_dim + lane; d < pc.head_dim; d += 16u) {
+            q_buf[base + d] = q_buf[base + d] * inv_rms * q_norm[d];
+        }
+    } else {
+        uint kvh = wid - pc.n_heads;
+        if (kvh >= pc.n_kv_heads) return;
+
+        uint kv_stride = pc.n_kv_heads * pc.head_dim;
+        uint src_base  = kvh * pc.head_dim;
+        uint dst_base  = pc.pos * kv_stride + kvh * pc.head_dim;
+
+        float ss = 0.0;
+        for (uint d = lane; d < pc.head_dim; d += 16u) {
+            float v = k_buf[src_base + d];
+            ss += v * v;
+        }
+        ss = subgroupAdd(ss);
+        float inv_rms = inversesqrt(ss / float(pc.head_dim) + pc.eps);
+
+        for (uint i = lane; i < half_rope; i += 16u) {
+            float x0 = k_buf[src_base + i] * inv_rms * k_norm[i];
+            float x1 = k_buf[src_base + i + half_rope] * inv_rms * k_norm[i + half_rope];
+            float freq = 1.0 / pow(pc.rope_theta, float(2u * i) / float(pc.rope_dim));
+            float ang  = float(pc.pos) * freq;
+            float c = cos(ang), s = sin(ang);
+            k_cache[dst_base + i]             = float16_t(x0 * c - x1 * s);
+            k_cache[dst_base + i + half_rope] = float16_t(x1 * c + x0 * s);
+            v_cache[dst_base + i]             = float16_t(v_buf[src_base + i]);
+            v_cache[dst_base + i + half_rope] = float16_t(v_buf[src_base + i + half_rope]);
+        }
+        for (uint d = pc.rope_dim + lane; d < pc.head_dim; d += 16u) {
+            k_cache[dst_base + d] = float16_t(k_buf[src_base + d] * inv_rms * k_norm[d]);
+            v_cache[dst_base + d] = float16_t(v_buf[src_base + d]);
+        }
+    }
+}

@@ -1,0 +1,121 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+// Grouped-Query Attention (GQA) for single-token decode AND causal batched prefill.
+// Expects K and V for [0 .. pos + batch - 1] already committed in FP16 k_cache/v_cache
+// by qknorm_rope.comp.
+// 1 subgroup (16 lanes on Mali-G720) per (head, batch_tok):
+//   Dispatch: gx = n_heads, gy = batch_size (1 for decode, T for prefill), gz = 1.
+// Specialized zero-spill vec4/f16vec4 register path for head_dim == 128!
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  n_heads;
+    uint  n_kv_heads;
+    uint  head_dim;
+    uint  pos;        // starting token position; token b attends to [0 .. pos + b]
+    float scale;      // 1.0 / sqrt(head_dim)
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QBuf      { vec4    q_cur[]; };
+layout(std430, binding = 1) readonly  buffer KCacheBuf { f16vec4 k_cache[]; };
+layout(std430, binding = 2) readonly  buffer VCacheBuf { f16vec4 v_cache[]; };
+layout(std430, binding = 3) writeonly buffer OutBuf    { vec4    attn_out[]; };
+
+void main() {
+    uint h    = gl_WorkGroupID.x;
+    uint b    = gl_WorkGroupID.y;
+    uint lane = gl_LocalInvocationID.x;
+    if (h >= pc.n_heads) return;
+
+    uint gqa_ratio  = pc.n_heads / pc.n_kv_heads;
+    uint kv_h       = h / gqa_ratio;
+    uint q_pos      = pc.pos + b;
+    uint hd4        = pc.head_dim >> 2u;
+    uint q_stride4  = pc.n_heads * hd4;
+    uint kv_stride4 = pc.n_kv_heads * hd4;
+    uint q_base4    = b * q_stride4 + h * hd4;
+
+    if (pc.head_dim == 128u) {
+        // Zero-spill register-resident path: 2 vec4s (8 floats) per lane x 16 lanes = 128 dims
+        vec4 q0 = q_cur[q_base4 + lane];
+        vec4 q1 = q_cur[q_base4 + 16u + lane];
+        vec4 o0 = vec4(0.0);
+        vec4 o1 = vec4(0.0);
+
+        float m_i = -3.402823466e38;
+        float l_i = 0.0;
+
+        uint kv_head_off4 = kv_h * 32u + lane;
+        for (uint t = 0u; t <= q_pos; t++) {
+            uint kv_idx = t * kv_stride4 + kv_head_off4;
+            vec4 k0 = vec4(k_cache[kv_idx]);
+            vec4 k1 = vec4(k_cache[kv_idx + 16u]);
+
+            float score = subgroupAdd(dot(q0, k0) + dot(q1, k1)) * pc.scale;
+
+            float m_new = max(m_i, score);
+            float alpha = exp(m_i - m_new);
+            float p     = exp(score - m_new);
+            l_i = l_i * alpha + p;
+            m_i = m_new;
+
+            vec4 v0 = vec4(v_cache[kv_idx]);
+            vec4 v1 = vec4(v_cache[kv_idx + 16u]);
+            o0 = o0 * alpha + p * v0;
+            o1 = o1 * alpha + p * v1;
+        }
+
+        float inv_l = 1.0 / l_i;
+        attn_out[q_base4 + lane]       = o0 * inv_l;
+        attn_out[q_base4 + 16u + lane] = o1 * inv_l;
+    } else {
+        // Generic fallback for any head_dim multiple of 16 (up to 256, e.g. 32/64)
+        // Note: when head_dim < 64 (hd4 < 16), only lanes < hd4 carry active vec4s!
+        vec4 q_reg[4];
+        vec4 o_reg[4];
+        uint n_vec = (hd4 + 15u) / 16u;
+        for (uint k = 0u; k < n_vec; k++) {
+            uint idx = k * 16u + lane;
+            q_reg[k] = (idx < hd4) ? q_cur[q_base4 + idx] : vec4(0.0);
+            o_reg[k] = vec4(0.0);
+        }
+
+        float m_i = -3.402823466e38;
+        float l_i = 0.0;
+
+        for (uint t = 0u; t <= q_pos; t++) {
+            uint kv_base4 = t * kv_stride4 + kv_h * hd4;
+            float dot_acc = 0.0;
+            for (uint k = 0u; k < n_vec; k++) {
+                uint idx = k * 16u + lane;
+                if (idx < hd4) {
+                    dot_acc += dot(q_reg[k], vec4(k_cache[kv_base4 + idx]));
+                }
+            }
+            float score = subgroupAdd(dot_acc) * pc.scale;
+            float m_new = max(m_i, score);
+            float alpha = exp(m_i - m_new);
+            float p     = exp(score - m_new);
+            l_i = l_i * alpha + p;
+            m_i = m_new;
+
+            for (uint k = 0u; k < n_vec; k++) {
+                uint idx = k * 16u + lane;
+                if (idx < hd4) {
+                    o_reg[k] = o_reg[k] * alpha + p * vec4(v_cache[kv_base4 + idx]);
+                }
+            }
+        }
+
+        float inv_l = 1.0 / l_i;
+        for (uint k = 0u; k < n_vec; k++) {
+            uint idx = k * 16u + lane;
+            if (idx < hd4) {
+                attn_out[q_base4 + idx] = o_reg[k] * inv_l;
+            }
+        }
+    }
+}

@@ -1,0 +1,87 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+// Gated DeltaNet recurrent step for Mali-G720 MC7 (local_size_x = 16).
+// Maintains fixed-size per-layer recurrent state S[n_v_heads, head_dim, head_dim] in FP32
+// (zero FP16 drift over long sequences; 30 layers x 32 heads x 128 x 128 x 4B = 62.9 MB).
+//
+// Each workgroup processes 16 contiguous V-columns j = col_base + lane of V-head h:
+//   Dispatch: gx = head_dim / 16, gy = n_v_heads, gz = 1.
+//
+// Exact Gated Delta Rule:
+//   1) v_pred[j] = sum_i (decay[h] * S[h, i, j]) * k[qk_h, i]
+//   2) delta[j]  = beta[h] * (v[h, j] - v_pred[j])
+//   3) S_new[h, i, j] = decay[h] * S[h, i, j] + k[qk_h, i] * delta[j]
+//   4) o[h, j]   = sum_i S_new[h, i, j] * q[qk_h, i]
+//   5) out[h, j] = o[h, j] * gate(z[h, j])   (gate_mode 0 = sigmoid, 1 = silu)
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint n_v_heads;
+    uint n_qk_heads;
+    uint head_dim;
+    uint gate_mode; // 0 = sigmoid(z), 1 = silu(z)
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QBuf     { float q[]; };      // [n_qk_heads * head_dim]
+layout(std430, binding = 1) readonly  buffer KBuf     { float k[]; };      // [n_qk_heads * head_dim]
+layout(std430, binding = 2) readonly  buffer VBuf     { float v[]; };      // [n_v_heads * head_dim]
+layout(std430, binding = 3) readonly  buffer DecayBuf { float decay[]; };  // [n_v_heads] in (0, 1]
+layout(std430, binding = 4) readonly  buffer BetaBuf  { float beta[]; };   // [n_v_heads] in (0, 1)
+layout(std430, binding = 5) readonly  buffer ZBuf     { float z[]; };      // [n_v_heads * head_dim]
+layout(std430, binding = 6)           buffer StateBuf { float state[]; };  // [n_v_heads, head_dim, head_dim]
+layout(std430, binding = 7) writeonly buffer OutBuf   { float out_y[]; };  // [n_v_heads * head_dim]
+
+void main() {
+    uint col = gl_GlobalInvocationID.x;
+    uint h   = gl_WorkGroupID.y;
+    if (col >= pc.head_dim || h >= pc.n_v_heads) return;
+
+    uint gqa  = pc.n_v_heads / pc.n_qk_heads;
+    uint qk_h = h / gqa;
+    uint hd   = pc.head_dim;
+
+    uint qk_base    = qk_h * hd;
+    uint v_base     = h * hd;
+    uint state_base = h * hd * hd;
+
+    float g = decay[h];
+    float b = beta[h];
+
+    // Per-head L2 normalization of q and k (required for Gated Delta Rule stability: ||k||_2 = 1)
+    uint lane = gl_LocalInvocationID.x;
+    float k_ss = 0.0;
+    float q_ss = 0.0;
+    for (uint i = lane; i < hd; i += 16u) {
+        float ki = k[qk_base + i];
+        float qi = q[qk_base + i];
+        k_ss += ki * ki;
+        q_ss += qi * qi;
+    }
+    float inv_k = inversesqrt(subgroupAdd(k_ss) + 1e-6);
+    float inv_q = inversesqrt(subgroupAdd(q_ss) + 1e-6);
+
+    // Pass 1: predict v_pred[col] = sum_i (g * S[i, col]) * k_norm[i]
+    float v_pred = 0.0;
+    for (uint i = 0u; i < hd; i++) {
+        float s_ij = state[state_base + i * hd + col];
+        v_pred += (g * s_ij) * (k[qk_base + i] * inv_k);
+    }
+
+    float delta = b * (v[v_base + col] - v_pred);
+
+    // Pass 2: update S[i, col] = g * S[i, col] + k_norm[i] * delta and query o[col] = sum_i S_new * q_norm[i]
+    float o = 0.0;
+    for (uint i = 0u; i < hd; i++) {
+        uint s_idx = state_base + i * hd + col;
+        float s_new = g * state[s_idx] + (k[qk_base + i] * inv_k) * delta;
+        state[s_idx] = s_new;
+        o += s_new * (q[qk_base + i] * inv_q);
+    }
+
+    // Output gating
+    float zv = z[v_base + col];
+    float gate = 1.0 / (1.0 + exp(-zv));
+    if (pc.gate_mode == 1u) gate *= zv; // SiLU
+    out_y[v_base + col] = o * gate;
+}

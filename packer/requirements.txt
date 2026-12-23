@@ -1,0 +1,3 @@
+# Required only by packer/pack_qwen3.py and packer/pack_qwen4.py.
+# The C11 engine itself has zero external dependencies beyond -lvulkan -lm -lpthread.
+numpy>=1.24

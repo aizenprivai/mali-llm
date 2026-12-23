@@ -1,0 +1,41 @@
+name: Benchmark Report
+description: Share measured throughput, bandwidth, or --profile numbers on a Vulkan 1.3 GPU
+title: "[bench]: "
+labels: ["benchmark"]
+body:
+  - type: input
+    id: hardware
+    attributes:
+      label: Device, SoC, RAM & Storage
+      placeholder: "e.g., Xiaomi 15T / Dimensity 8400-Ultra / 12 GB LPDDR5X / 256 GB UFS 4.1"
+    validations:
+      required: true
+  - type: input
+    id: vk_line
+    attributes:
+      label: Vulkan Startup Line (`[vk]`)
+      placeholder: "[vk] Mali-G720 MC7 | subgroup=16 | maxSSBO=2.00 GB | fp16=1 | sdot=1 | tsBits=64 (76.9ns)"
+    validations:
+      required: true
+  - type: input
+    id: model_quant
+    attributes:
+      label: Model, Quantization & Context Length
+      placeholder: "e.g., Qwen3-4B MALI v1 Q4_0, ctx=4096"
+    validations:
+      required: true
+  - type: textarea
+    id: cli_cmd
+    attributes:
+      label: Exact Command(s) & Thermal State
+      description: Specify cold vs. warm run and CLI vs. browser environment.
+      render: bash
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: "`bench_q4` Output & `--profile` Snippet"
+      render: text
+    validations:
+      required: true

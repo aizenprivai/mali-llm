@@ -1,0 +1,114 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+// QSA (Qwen Sparse Attention) Block Indexer for Mali-G720 MC7 (local_size_x = 16).
+// Geometry: 4 indexer Q heads, 1 shared indexer K head, idx_dim = 128, block_size = 4 tokens,
+// selecting up to max_top_blocks (512 blocks = 2048 tokens) for sparse attention.
+//
+// Pass mode 0 (score): 1 subgroup per block -> computes block relevance score into block_scores[blk],
+//                      and appends k_idx_cur -> FP16 k_idx_cache[pos].
+//   Dispatch: gx = num_blocks, gy = 1, gz = 1.
+// Pass mode 1 (select): 1 subgroup -> selects top max_top_blocks (always including cur_blk)
+//                       into selected_blocks[] and writes num_selected[0].
+//   Dispatch: gx = 1, gy = 1, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  n_idx_heads;    // 4
+    uint  idx_dim;        // 128 (multiple of 16)
+    uint  block_size;     // 4 tokens per block
+    uint  pos;            // current token position (0-based)
+    uint  max_top_blocks; // 512 (2048 tokens cap)
+    uint  mode;           // 0 = score + append k_idx, 1 = select top blocks
+    float scale;          // 1.0 / sqrt(idx_dim)
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QIdxBuf    { float     q_idx[]; };     // [n_idx_heads * idx_dim]
+layout(std430, binding = 1) readonly  buffer KIdxCurBuf { float     k_idx_cur[]; }; // [idx_dim]
+layout(std430, binding = 2)           buffer KIdxCache  { float16_t k_idx_cache[]; }; // [max_seq * idx_dim]
+layout(std430, binding = 3)           buffer ScoreBuf   { float     block_scores[]; }; // [max_blocks]
+layout(std430, binding = 4) writeonly buffer SelBuf     { uint      sel_out[]; };   // [0]=count, [1..]=block_ids
+
+shared float s_scores[1024];
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint seq_len = pc.pos + 1u;
+    uint num_blocks = (seq_len + pc.block_size - 1u) / pc.block_size;
+
+    if (pc.mode == 0u) {
+        uint blk = gl_WorkGroupID.x;
+        if (blk >= num_blocks) return;
+
+        // Block 0 appends current k_idx_cur to FP16 k_idx_cache[pos]
+        if (blk == 0u) {
+            uint dst = pc.pos * pc.idx_dim;
+            for (uint d = lane; d < pc.idx_dim; d += 16u) {
+                k_idx_cache[dst + d] = float16_t(k_idx_cur[d]);
+            }
+        }
+
+        uint t_start = blk * pc.block_size;
+        uint t_end   = min(t_start + pc.block_size, seq_len);
+
+        float blk_score = -3.402823466e38;
+        for (uint t = t_start; t < t_end; t++) {
+            float tok_score = 0.0;
+            for (uint qh = 0u; qh < pc.n_idx_heads; qh++) {
+                uint q_base = qh * pc.idx_dim;
+                float acc = 0.0;
+                for (uint d = lane; d < pc.idx_dim; d += 16u) {
+                    float kv = (t == pc.pos) ? k_idx_cur[d] : float(k_idx_cache[t * pc.idx_dim + d]);
+                    acc += q_idx[q_base + d] * kv;
+                }
+                float s = subgroupAdd(acc) * pc.scale;
+                tok_score += max(s, 0.0); // ReLU aggregation across indexer heads
+            }
+            blk_score = max(blk_score, tok_score);
+        }
+
+        if (lane == 0u) {
+            // Always pin the current (most recent) block at +inf so causal self-attention is guaranteed
+            block_scores[blk] = (blk + 1u == num_blocks) ? 3.402823466e30 : blk_score;
+        }
+        return;
+    }
+
+    // mode == 1: select top max_top_blocks
+    if (num_blocks <= pc.max_top_blocks) {
+        if (lane == 0u) sel_out[0] = num_blocks;
+        for (uint b = lane; b < num_blocks; b += 16u) {
+            sel_out[1u + b] = b;
+        }
+        return;
+    }
+
+    // Load scores into local workgroup/global scan for top-K selection (up to max_top_blocks)
+    // Deterministic parallel argmax-K across 16 lanes (handles up to 1024+ blocks cleanly)
+    uint cap = min(num_blocks, 1024u);
+    for (uint b = lane; b < cap; b += 16u) {
+        s_scores[b] = block_scores[b];
+    }
+    barrier();
+
+    if (lane == 0u) sel_out[0] = pc.max_top_blocks;
+
+    for (uint k = 0u; k < pc.max_top_blocks; k++) {
+        float best_v = -3.402823466e38;
+        uint  best_b = 0u;
+        for (uint b = lane; b < cap; b += 16u) {
+            float v = s_scores[b];
+            if (v > best_v) { best_v = v; best_b = b; }
+        }
+        float g_max = subgroupMax(best_v);
+        uint cand = (best_v == g_max) ? best_b : 0xFFFFFFFFu;
+        uint win_b = subgroupMin(cand);
+        if (lane == 0u) {
+            sel_out[1u + k] = win_b;
+            s_scores[win_b] = -3.402823466e38;
+        }
+        barrier();
+    }
+}

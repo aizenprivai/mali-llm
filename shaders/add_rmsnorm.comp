@@ -1,0 +1,77 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+
+// Vectorized multi-subgroup fused Residual Add + RMSNorm (8 subgroups x 16 lanes = 128 threads).
+// Dispatch: gx = batch_size (1 for decode, T for batched prefill), gy = 1, gz = 1.
+// mode == 0: y[tok] = rmsnorm(x[tok], w)                (x unchanged)
+// mode == 1: x[tok] += r[tok]; y[tok] = rmsnorm(x[tok], w)
+// mode == 2: x[tok] += r[tok]                           (plain residual add)
+// mode == 3: x[tok_off] += r[tok_off]; y[0] = rmsnorm(x[tok_off], w)  (last prefill token -> slot 0)
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  dim;
+    float eps;
+    uint  mode;
+    uint  tok_off;
+} pc;
+
+layout(std430, binding = 0)           buffer XBuf { vec4 x[]; };
+layout(std430, binding = 1) readonly  buffer RBuf { vec4 r[]; };
+layout(std430, binding = 2) readonly  buffer WBuf { vec4 w[]; };
+layout(std430, binding = 3) writeonly buffer YBuf { vec4 y[]; };
+
+shared float s_partial[8];
+shared float s_inv_rms;
+
+void main() {
+    uint tok    = gl_WorkGroupID.x + pc.tok_off;
+    uint tid    = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    uint sg_id  = gl_LocalInvocationID.y;
+    uint lane   = gl_LocalInvocationID.x;
+    uint dim4   = pc.dim >> 2u;
+    uint base4  = tok * dim4;
+    uint ybase4 = (pc.mode == 3u) ? 0u : base4;
+
+    if (pc.mode == 2u) {
+        for (uint i = tid; i < dim4; i += 128u) {
+            x[base4 + i] = x[base4 + i] + r[base4 + i];
+        }
+        return;
+    }
+
+    float ss = 0.0;
+    if (pc.mode == 1u || pc.mode == 3u) {
+        for (uint i = tid; i < dim4; i += 128u) {
+            vec4 v = x[base4 + i] + r[base4 + i];
+            x[base4 + i] = v;
+            ss += dot(v, v);
+        }
+    } else {
+        for (uint i = tid; i < dim4; i += 128u) {
+            vec4 v = x[base4 + i];
+            ss += dot(v, v);
+        }
+    }
+
+    ss = subgroupAdd(ss);
+    if (lane == 0u) {
+        s_partial[sg_id] = ss;
+    }
+    barrier();
+
+    if (sg_id == 0u) {
+        float val = (lane < 8u) ? s_partial[lane] : 0.0;
+        float total_ss = subgroupAdd(val);
+        if (lane == 0u) {
+            s_inv_rms = inversesqrt(total_ss / float(pc.dim) + pc.eps);
+        }
+    }
+    barrier();
+
+    float inv_rms = s_inv_rms;
+    for (uint i = tid; i < dim4; i += 128u) {
+        y[ybase4 + i] = (x[base4 + i] * inv_rms) * w[i];
+    }
+}
