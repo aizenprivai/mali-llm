@@ -888,7 +888,7 @@
     const effTheme = resolveTheme(state.settings.theme);
     document.documentElement.setAttribute('data-theme', effTheme);
     document.documentElement.setAttribute('data-font', state.settings.font === 'serif' ? 'serif' : 'sans');
-    dom.metaThemeColor.setAttribute('content', effTheme === 'dark' ? '#000000' : '#EFECE5');
+    dom.metaThemeColor.setAttribute('content', effTheme === 'dark' ? '#07090D' : '#E8EDF2');
 
     dom.themeIconSun.hidden = (effTheme === 'light');
     dom.themeIconMoon.hidden = (effTheme === 'dark');

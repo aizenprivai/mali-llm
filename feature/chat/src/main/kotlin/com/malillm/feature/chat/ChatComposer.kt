@@ -67,10 +67,14 @@ fun ClaudeComposer(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(palette.elevated)
-            .border(1.dp, palette.border, RoundedCornerShape(26.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .border(
+                1.dp,
+                if (isGenerating) palette.accent.copy(alpha = 0.55f) else palette.border,
+                RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
         if (attachments.isNotEmpty()) {
             Row(
