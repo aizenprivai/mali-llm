@@ -52,7 +52,7 @@ import com.malillm.core.model.LocalModel
 import com.malillm.core.model.formatByteSize
 
 /**
- * Exact 40dp circular button matching Claude Mobile's top bar chrome (hamburger, new chat, menu).
+ * Technical 38dp squircle chrome button for Mali-LLM top bars.
  */
 @Composable
 fun CircularTopButton(
@@ -64,10 +64,10 @@ fun CircularTopButton(
     val palette = LocalMaliPalette.current
     Box(
         modifier = modifier
-            .size(40.dp)
-            .clip(CircleShape)
+            .size(38.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(palette.elevated)
-            .border(1.dp, palette.border, CircleShape)
+            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -75,13 +75,13 @@ fun CircularTopButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = palette.textPrimary,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
         )
     }
 }
 
 /**
- * Collapsible diagnostic reasoning block for explicit or implicit `<think>` sections.
+ * Collapsible diagnostic reasoning trace block for explicit or implicit `<think>` sections.
  */
 @Composable
 fun CollapsibleThinkCard(
@@ -95,15 +95,16 @@ fun CollapsibleThinkCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.elevated.copy(alpha = 0.65f))
-            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .background(palette.codeBackground)
+            .border(1.dp, if (isStreamingOpen) palette.accent.copy(alpha = 0.45f) else palette.border, RoundedCornerShape(8.dp))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(palette.codeHeader)
                 .clickable { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -112,30 +113,30 @@ fun CollapsibleThinkCard(
                     imageVector = Icons.Outlined.Psychology,
                     contentDescription = null,
                     tint = palette.accent,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(7.dp))
                 Text(
-                    text = if (isStreamingOpen) "Réflexion en cours…" else "Processus de réflexion",
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
+                    text = if (isStreamingOpen) "TRACE :: RÉFLEXION…" else "TRACE :: RÉFLEXION",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isStreamingOpen) palette.accent else palette.textSecondary
                 )
             }
             Icon(
                 imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 contentDescription = null,
                 tint = palette.textSecondary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
         AnimatedVisibility(visible = expanded) {
             Text(
                 text = thinking,
                 color = palette.textSecondary,
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp,
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp)
             )
         }
     }

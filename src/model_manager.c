@@ -1,8 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "model_manager.h"
 
 #include <ctype.h>
 #include <dirent.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,7 +102,7 @@ typedef struct __attribute__((packed)) {
 } MaliV1HdrPeek;
 
 static bool already_in_catalog(const ModelManager *mgr, const char *path) {
-    char r1[512], r2[512];
+    char r1[PATH_MAX], r2[PATH_MAX];
     const char *p1 = realpath(path, r1) ? r1 : path;
     for (size_t i = 0; i < mgr->num_models; i++) {
         if (!mgr->catalog[i].path[0]) continue;

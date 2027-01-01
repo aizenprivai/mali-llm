@@ -142,7 +142,7 @@ fun MaliAppShell(
                 bottomBar = {
                     if (showBottomNav) {
                         NavigationBar(
-                            containerColor = palette.background,
+                            containerColor = palette.chatSurface,
                             tonalElevation = 0.dp
                         ) {
                             primaryTabs.forEach { tab ->
@@ -154,16 +154,22 @@ fun MaliAppShell(
                                         Icon(
                                             imageVector = tab.icon,
                                             contentDescription = tab.label,
-                                            modifier = Modifier.size(21.dp)
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     },
-                                    label = { Text(tab.label, fontSize = 11.sp) },
+                                    label = {
+                                        Text(
+                                            tab.label,
+                                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                                            fontSize = 10.5.sp
+                                        )
+                                    },
                                     colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = palette.textPrimary,
-                                        selectedTextColor = palette.textPrimary,
+                                        selectedIconColor = palette.accent,
+                                        selectedTextColor = palette.accent,
                                         unselectedIconColor = palette.textMuted,
                                         unselectedTextColor = palette.textMuted,
-                                        indicatorColor = Color.Transparent
+                                        indicatorColor = palette.accent.copy(alpha = 0.12f)
                                     )
                                 )
                             }

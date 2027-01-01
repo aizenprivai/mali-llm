@@ -57,7 +57,7 @@ class SafModelImporter(
 
         uris.forEachIndexed { idx, uri ->
             val (name, size) = queryDisplayNameAndSize(uri)
-            val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_").trimStart('.').ifBlank { "model.bin" }
             if (size > 0L && storageManager.isDuplicate(safeName, size)) {
                 skipped += safeName
                 return@forEachIndexed

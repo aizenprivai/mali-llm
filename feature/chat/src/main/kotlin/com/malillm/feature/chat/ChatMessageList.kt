@@ -5,8 +5,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -59,21 +61,28 @@ fun UserMessageBubble(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.End
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .widthIn(max = 310.dp)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
+                .widthIn(max = 324.dp)
+                .height(IntrinsicSize.Min)
+                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 10.dp, bottomStart = 4.dp, bottomEnd = 10.dp))
                 .background(palette.userBubble)
                 .clickable { onEditClick(message) }
-                .padding(horizontal = 15.dp, vertical = 11.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .fillMaxHeight()
+                    .background(palette.accent)
+            )
             Text(
                 text = message.content,
                 style = MaterialTheme.typography.bodyLarge,
-                color = palette.userBubbleText
+                color = palette.userBubbleText,
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
             )
         }
         Spacer(Modifier.height(2.dp))
@@ -88,10 +97,10 @@ fun UserMessageBubble(
                 imageVector = Icons.Outlined.Edit,
                 contentDescription = "Modifier",
                 tint = palette.textMuted,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(12.dp)
             )
             Spacer(Modifier.width(4.dp))
-            Text("Modifier", color = palette.textMuted, fontSize = 11.sp)
+            Text("MODIFIER", style = MaterialTheme.typography.labelMedium, fontSize = 10.sp, color = palette.textMuted)
         }
     }
 }

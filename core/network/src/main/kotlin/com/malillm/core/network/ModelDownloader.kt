@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -135,7 +137,7 @@ class ModelDownloader(
         }
 
         jobs[id]?.cancel()
-        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trimStart('.').ifBlank { "model.bin" }
         val dst = File(modelsDir, safeName)
         val part = File(modelsDir, "$safeName.part")
         if (!modelsDir.exists()) modelsDir.mkdirs()
@@ -176,7 +178,7 @@ class ModelDownloader(
         }
     }
 
-    private fun runDownloadLoop(
+    private suspend fun runDownloadLoop(
         id: String,
         title: String,
         url: String,
@@ -193,6 +195,7 @@ class ModelDownloader(
             }
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 416) { part.delete(); throw IllegalStateException("Reprise impossible, relancez le téléchargement") }
                 if (!resp.isSuccessful && resp.code != 206) {
                     throw IllegalStateException("HTTP ${resp.code} ${resp.message}")
                 }
@@ -211,7 +214,7 @@ class ModelDownloader(
                     body.byteStream().use { ins ->
                         val buf = ByteArray(256 * 1024)
                         while (true) {
-                            if (jobs[id]?.isActive == false) throw CancellationException()
+                            if (!currentCoroutineContext().isActive) throw CancellationException()
                             val n = ins.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
@@ -307,7 +310,7 @@ class ModelDownloader(
                 )
             )
         } finally {
-            jobs.remove(id)
+            if (jobs[id] === currentCoroutineContext()[Job]) jobs.remove(id)
         }
     }
 

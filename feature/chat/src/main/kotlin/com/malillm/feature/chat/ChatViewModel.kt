@@ -107,7 +107,14 @@ class ChatViewModel(
         _attachments.value = _attachments.value.filterIndexed { i, _ -> i != index }
     }
 
+    private fun cancelStreaming() {
+        engine.abortGeneration()
+        streamJob?.cancel()
+        _streaming.value = null
+    }
+
     fun openConversation(id: String) {
+        cancelStreaming()
         viewModelScope.launch {
             _activeConversationId.value = id
             val conv = chatRepo.getConversation(id)
@@ -123,8 +130,8 @@ class ChatViewModel(
     }
 
     fun startNewConversation(projectId: String? = null, systemPrompt: String = "", preferredModelId: String = "") {
+        cancelStreaming()
         viewModelScope.launch {
-            engine.abortGeneration()
             engine.resetCache()
             val modelId = preferredModelId.ifBlank { engine.health.value.activeModelId }
             val conv = chatRepo.createConversation(
@@ -216,6 +223,7 @@ class ChatViewModel(
         val text = rawPrompt.trim()
         val pending = _attachments.value
         if (text.isEmpty() && pending.isEmpty()) return
+        if (engine.isGenerating.value) return
 
         val composed = buildString {
             pending.forEach { att ->
@@ -271,6 +279,7 @@ class ChatViewModel(
         viewModelScope.launch {
             val conv = chatRepo.getConversation(assistantMessage.conversationId) ?: return@launch
             engine.abortGeneration()
+            engine.resetCache()
             chatRepo.deleteMessagesFrom(conv.id, assistantMessage.orderIndex)
             val history = chatRepo.getMessages(conv.id)
             if (history.isNotEmpty()) {
@@ -329,6 +338,7 @@ class ChatViewModel(
     ) {
         streamJob?.cancel()
         streamJob = viewModelScope.launch {
+          try {
             if (!ensureModelReady(conv.modelId)) return@launch
 
             val prefs = prefsRepo.current()
@@ -409,7 +419,9 @@ class ChatViewModel(
             } else if (errorMsg != null) {
                 _bannerMessage.value = errorMsg
             }
+          } finally {
             _streaming.value = null
+          }
         }
     }
 }

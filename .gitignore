@@ -34,7 +34,7 @@ feature/*/build/
 *.onnx
 .hf_cache/
 .tmp_gguf/
-models/
+/models/
 qwen4_mali/
 qwen4_hot_experts.bin
 .mali_chats.json

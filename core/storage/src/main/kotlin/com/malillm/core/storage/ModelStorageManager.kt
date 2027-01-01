@@ -62,7 +62,7 @@ class ModelStorageManager(private val context: Context) {
         val f = File(path)
         if (!f.exists()) return@withContext false
         val inAppDir = runCatching {
-            f.canonicalPath.startsWith(modelsDir.canonicalPath)
+            f.canonicalPath.startsWith(modelsDir.canonicalPath + File.separator)
         }.getOrDefault(false)
         if (!inAppDir) return@withContext false
         f.delete()
