@@ -34,6 +34,7 @@ target_compile_options(mali_llm_jni PRIVATE
 if(ANDROID)
     find_library(VULKAN_LIB vulkan REQUIRED)
     find_library(LOG_LIB log REQUIRED)
+    target_link_options(mali_llm_jni PRIVATE -Wl,-z,max-page-size=16384)
     target_link_libraries(mali_llm_jni PRIVATE
         ${VULKAN_LIB}
         ${LOG_LIB}

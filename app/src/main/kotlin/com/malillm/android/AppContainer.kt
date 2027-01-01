@@ -31,7 +31,10 @@ import kotlinx.coroutines.launch
  * Central manual dependency container keeping module boundaries explicit and test-friendly.
  */
 class AppContainer(private val appContext: Context) {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+        android.util.Log.e("mali-llm", "Uncaught background error", throwable)
+    }
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + appExceptionHandler)
 
     val database: MaliDatabase = MaliDatabase.create(appContext)
     val chatRepository = ChatRepository(database.conversationDao())
@@ -94,22 +97,26 @@ class AppContainer(private val appContext: Context) {
 
     private fun bootstrapNativeEngine() {
         appScope.launch {
-            val shaderDir = shaderExtractor.ensureExtracted()
-            engine.initialize(shaderDir.absolutePath, storageManager.modelsDir.absolutePath)
+            try {
+                val shaderDir = shaderExtractor.ensureExtracted()
+                engine.initialize(shaderDir.absolutePath, storageManager.modelsDir.absolutePath)
 
-            // Auto-select user's default model (or first ready model) without ever downloading anything
-            val prefs = preferencesRepository.current()
-            val models = engine.models.value
-            val target = models.firstOrNull { it.id == prefs.defaultModelId && it.isAvailable }
-                ?: models.firstOrNull { it.isAvailable }
-            if (target != null) {
-                val cfg = modelProfileRepository.getForModel(target.id) ?: prefs.generation
-                engine.selectModel(
-                    target.id,
-                    target.tokenizerPath.ifBlank { null },
-                    cfg.contextLength,
-                    cfg.useCpuBackend
-                )
+                // Auto-select user's default model (or first ready model) without ever downloading anything
+                val prefs = preferencesRepository.current()
+                val models = engine.models.value
+                val target = models.firstOrNull { it.id == prefs.defaultModelId && it.isAvailable }
+                    ?: models.firstOrNull { it.isAvailable }
+                if (target != null) {
+                    val cfg = modelProfileRepository.getForModel(target.id) ?: prefs.generation
+                    engine.selectModel(
+                        target.id,
+                        target.tokenizerPath.ifBlank { null },
+                        cfg.contextLength,
+                        cfg.useCpuBackend
+                    )
+                }
+            } catch (t: Throwable) {
+                android.util.Log.e("mali-llm", "Native engine bootstrap failed", t)
             }
         }
     }
