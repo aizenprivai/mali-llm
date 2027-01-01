@@ -1,8 +1,8 @@
 <resources>
-    <color name="ic_launcher_background">#1C1C1B</color>
+    <color name="ic_launcher_background">#0B0F16</color>
     <style name="Theme.MaliLlm" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#000000</item>
-        <item name="android:statusBarColor">#000000</item>
-        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowBackground">#07090D</item>
+        <item name="android:statusBarColor">#07090D</item>
+        <item name="android:navigationBarColor">#07090D</item>
     </style>
 </resources>
