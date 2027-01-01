@@ -195,7 +195,8 @@ class DownloadsViewModel(
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     if (obj.optString("type") != "file") continue
-                    val path = obj.optString("path").ifBlank { continue }
+                    val path = obj.optString("path")
+                    if (path.isBlank()) continue
                     val lower = path.lowercase()
                     if (!lower.endsWith(".bin") && !lower.endsWith(".gguf")) continue
                     val size = obj.optLong("size", -1L)
