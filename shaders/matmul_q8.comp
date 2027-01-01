@@ -1,0 +1,119 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#extension GL_EXT_integer_dot_product : enable
+
+// Mali-G720 MC7 Hardware SDOT (dotPacked4x8EXT) Q8_0 x Q8_0 Batched GEMM.
+// Zero bit-unpacking: weights and block-major Q8_0 activations share identical even/odd int8x4 packing!
+// 1 subgroup (16 lanes) computes 8 output rows x 32 tokens (2 tokens/lane).
+// Dispatch: gx = (T + 31) / 32, gy = (M + 7) / 8, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint num_blocks;
+    uint T;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QuantsBuf  { uvec4     quants[]; };  // [M, num_blocks, 2]
+layout(std430, binding = 1) readonly  buffer ScalesBuf  { float16_t scales[]; };  // [M, num_blocks]
+layout(std430, binding = 2) readonly  buffer XQ8Buf     { uvec4     xq8[]; };     // [num_blocks, T, 2]
+layout(std430, binding = 3) readonly  buffer XScalesBuf { float     xscales[]; }; // [num_blocks, T]
+layout(std430, binding = 4) writeonly buffer OutputBuf  { float     y[]; };
+
+void main() {
+    uint lane     = gl_LocalInvocationID.x;
+    uint t0       = gl_WorkGroupID.x * 32u + lane;
+    uint t1       = t0 + 16u;
+    uint base_row = gl_WorkGroupID.y * 8u;
+    if (base_row >= pc.M) return;
+
+    uint c0 = min(t0, pc.T - 1u);
+    bool has_t1 = (gl_WorkGroupID.x * 32u + 16u) < pc.T;
+
+    vec4 a0 = vec4(0.0), a1 = vec4(0.0);
+    vec4 b0 = vec4(0.0), b1 = vec4(0.0);
+
+    if (has_t1) {
+        uint c1 = min(t1, pc.T - 1u);
+        for (uint b = 0u; b < pc.num_blocks; b++) {
+            uint b_off = b * pc.T;
+            uint i0 = b_off + c0;
+            uint i1 = b_off + c1;
+            uvec4 x0a = xq8[i0 * 2u + 0u], x0b = xq8[i0 * 2u + 1u];
+            uvec4 x1a = xq8[i1 * 2u + 0u], x1b = xq8[i1 * 2u + 1u];
+            float xs0 = xscales[i0];
+            float xs1 = xscales[i1];
+
+            #define DO_ROW2(OFF, AA, BB, COMP) { \
+                uint row = base_row + (OFF); \
+                if (row < pc.M) { \
+                    uint idx = row * pc.num_blocks + b; \
+                    uvec4 wa = quants[idx * 2u + 0u]; \
+                    uvec4 wb = quants[idx * 2u + 1u]; \
+                    float ws = float(scales[idx]); \
+                    int d0 = dotPacked4x8EXT(int(wa.x), int(x0a.x)) + dotPacked4x8EXT(int(wa.y), int(x0a.y)) \
+                           + dotPacked4x8EXT(int(wa.z), int(x0a.z)) + dotPacked4x8EXT(int(wa.w), int(x0a.w)) \
+                           + dotPacked4x8EXT(int(wb.x), int(x0b.x)) + dotPacked4x8EXT(int(wb.y), int(x0b.y)) \
+                           + dotPacked4x8EXT(int(wb.z), int(x0b.z)) + dotPacked4x8EXT(int(wb.w), int(x0b.w)); \
+                    int d1 = dotPacked4x8EXT(int(wa.x), int(x1a.x)) + dotPacked4x8EXT(int(wa.y), int(x1a.y)) \
+                           + dotPacked4x8EXT(int(wa.z), int(x1a.z)) + dotPacked4x8EXT(int(wa.w), int(x1a.w)) \
+                           + dotPacked4x8EXT(int(wb.x), int(x1b.x)) + dotPacked4x8EXT(int(wb.y), int(x1b.y)) \
+                           + dotPacked4x8EXT(int(wb.z), int(x1b.z)) + dotPacked4x8EXT(int(wb.w), int(x1b.w)); \
+                    AA.COMP += float(d0) * (ws * xs0); \
+                    BB.COMP += float(d1) * (ws * xs1); \
+                } \
+            }
+            DO_ROW2(0u, a0, b0, x) DO_ROW2(1u, a0, b0, y) DO_ROW2(2u, a0, b0, z) DO_ROW2(3u, a0, b0, w)
+            DO_ROW2(4u, a1, b1, x) DO_ROW2(5u, a1, b1, y) DO_ROW2(6u, a1, b1, z) DO_ROW2(7u, a1, b1, w)
+            #undef DO_ROW2
+        }
+    } else {
+        for (uint b = 0u; b < pc.num_blocks; b++) {
+            uint i0 = b * pc.T + c0;
+            uvec4 x0a = xq8[i0 * 2u + 0u], x0b = xq8[i0 * 2u + 1u];
+            float xs0 = xscales[i0];
+
+            #define DO_ROW1(OFF, AA, COMP) { \
+                uint row = base_row + (OFF); \
+                if (row < pc.M) { \
+                    uint idx = row * pc.num_blocks + b; \
+                    uvec4 wa = quants[idx * 2u + 0u]; \
+                    uvec4 wb = quants[idx * 2u + 1u]; \
+                    float ws = float(scales[idx]); \
+                    int d0 = dotPacked4x8EXT(int(wa.x), int(x0a.x)) + dotPacked4x8EXT(int(wa.y), int(x0a.y)) \
+                           + dotPacked4x8EXT(int(wa.z), int(x0a.z)) + dotPacked4x8EXT(int(wa.w), int(x0a.w)) \
+                           + dotPacked4x8EXT(int(wb.x), int(x0b.x)) + dotPacked4x8EXT(int(wb.y), int(x0b.y)) \
+                           + dotPacked4x8EXT(int(wb.z), int(x0b.z)) + dotPacked4x8EXT(int(wb.w), int(x0b.w)); \
+                    AA.COMP += float(d0) * (ws * xs0); \
+                } \
+            }
+            DO_ROW1(0u, a0, x) DO_ROW1(1u, a0, y) DO_ROW1(2u, a0, z) DO_ROW1(3u, a0, w)
+            DO_ROW1(4u, a1, x) DO_ROW1(5u, a1, y) DO_ROW1(6u, a1, z) DO_ROW1(7u, a1, w)
+            #undef DO_ROW1
+        }
+    }
+
+    if (t0 < pc.T) {
+        uint yb = t0 * pc.M + base_row;
+        if (base_row + 0u < pc.M) y[yb + 0u] = a0.x;
+        if (base_row + 1u < pc.M) y[yb + 1u] = a0.y;
+        if (base_row + 2u < pc.M) y[yb + 2u] = a0.z;
+        if (base_row + 3u < pc.M) y[yb + 3u] = a0.w;
+        if (base_row + 4u < pc.M) y[yb + 4u] = a1.x;
+        if (base_row + 5u < pc.M) y[yb + 5u] = a1.y;
+        if (base_row + 6u < pc.M) y[yb + 6u] = a1.z;
+        if (base_row + 7u < pc.M) y[yb + 7u] = a1.w;
+    }
+    if (t1 < pc.T) {
+        uint yb = t1 * pc.M + base_row;
+        if (base_row + 0u < pc.M) y[yb + 0u] = b0.x;
+        if (base_row + 1u < pc.M) y[yb + 1u] = b0.y;
+        if (base_row + 2u < pc.M) y[yb + 2u] = b0.z;
+        if (base_row + 3u < pc.M) y[yb + 3u] = b0.w;
+        if (base_row + 4u < pc.M) y[yb + 4u] = b1.x;
+        if (base_row + 5u < pc.M) y[yb + 5u] = b1.y;
+        if (base_row + 6u < pc.M) y[yb + 6u] = b1.z;
+        if (base_row + 7u < pc.M) y[yb + 7u] = b1.w;
+    }
+}

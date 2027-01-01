@@ -12,6 +12,18 @@ build/
 
 # Compiled SPIR-V shaders
 shaders/*.spv
+app/src/main/assets/shaders/*.spv
+
+# Android / Gradle build outputs and local config
+.gradle/
+.kotlin/
+local.properties
+*.apk
+*.aab
+app/build/
+core/*/build/
+feature/*/build/
+.agents/
 
 # Model weights, tokenizers, caches, and temp directories (never commit)
 *.bin
@@ -25,6 +37,8 @@ shaders/*.spv
 models/
 qwen4_mali/
 qwen4_hot_experts.bin
+.mali_chats.json
+.mali_chats.json.tmp
 
 # Python bytecode & virtual environments
 __pycache__/

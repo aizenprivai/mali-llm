@@ -219,6 +219,13 @@ int vk_ctx_init(VkCtx *ctx, uint32_t max_desc_sets, uint32_t max_storage_descs) 
     return 0;
 }
 
+int vk_ctx_reset_desc_pool(VkCtx *ctx) {
+    if (!ctx || !ctx->dev || !ctx->desc_pool) return 0;
+    vkDeviceWaitIdle(ctx->dev);
+    VK_TRY(vkResetDescriptorPool(ctx->dev, ctx->desc_pool, 0));
+    return 0;
+}
+
 void vk_ctx_destroy(VkCtx *ctx) {
     if (!ctx) return;
     if (ctx->dev) {

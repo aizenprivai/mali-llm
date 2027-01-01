@@ -55,6 +55,7 @@ typedef struct {
 
 /* Lifecycle */
 int  vk_ctx_init(VkCtx *ctx, uint32_t max_desc_sets, uint32_t max_storage_descs);
+int  vk_ctx_reset_desc_pool(VkCtx *ctx);
 void vk_ctx_destroy(VkCtx *ctx);
 
 /* Unified-memory storage buffer allocation (DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT) */

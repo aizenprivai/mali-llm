@@ -8,14 +8,16 @@
 | :--- | :--- |
 | `src/vk_ctx.{h,c}` | Vulkan 1.3 compute instance/device/queue setup, unified-memory buffer allocation (`vk_buf_create` coherent + `vk_buf_create_cached` `HOST_CACHED`), SPIR-V pipeline creation, descriptor sets, single-command-buffer recording, `VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT` barriers, and `VK_QUERY_TYPE_TIMESTAMP` pools. |
 | `src/ufs_stream.{h,c}` | 4 KB-aligned `O_DIRECT` `pread()` file I/O with graceful non-`O_DIRECT` fallback and automatic bounce handling for unaligned headers/tails. |
-| `src/tokenizer.{h,c}` | Zero-JSON byte-level BPE encoder/decoder reading `"MTOK" v1` binaries, open-addressing merge hash table, longest-first special token matching (`<|im_start|>`, `<|im_end|>`, `<think>`, `</think>`), and ChatML formatting. |
+| `src/tokenizer.{h,c}` | Zero-JSON byte-level BPE encoder/decoder reading `"MTOK" v1` (Qwen3/Qwen4) and `"MTOK" v2` (MiniCPM5/Llama-3 Unicode `\p{N}{1,3}` pre-tokenizer + ChatML with `<s>` and `<think>\n`). |
 | `src/sampler.{h,c}` | Shared sampler supporting greedy argmax (`temperature <= 0`), `top_k`, `top_p`, `min_p`, `presence_penalty`, and `repeat_penalty`. |
-| `src/server.{h,c}` | Model-agnostic POSIX TCP HTTP + SSE server operating against the `ServerEngine` vtable (`generate_chat`, optional `reset_cache`, optional `get_moe_stats`), UTF-8 codepoint boundary buffering, and embedded single-file grid UI. |
+| `src/model_manager.{h,c}` | Dynamic multi-model registry scanning `models/`, `.`, and `qwen4_mali/` for `"MALI"` v1/v2/v3 binaries; enforces strictly one loaded model in mobile RAM/GPU at a time (`model_mgr_unload` + `vk_ctx_reset_desc_pool` before loading the next) and implements the full `ServerEngine` vtable. |
+| `src/server.{h,c}` | Multi-threaded POSIX TCP HTTP + SSE server serving `web/` static assets, non-blocking `/health` & `/api/models` snapshots, `/api/models/select`, atomic `/api/chats` persistence (`.mali_chats.json`), transparent per-request model switching, and UTF-8 codepoint boundary buffering. |
 | `src/model_qwen3.{h,c}` | Phase 1 `"MALI" v1` backend (dense Qwen3 GQA + QK-Norm + SwiGLU + SDOT batched prefill + FlashDecoding). |
 | `src/model_qwen4.{h,c}` | Phase 2 `"MALI" v2` backend (hybrid Gated DeltaNet + QSA + 4-branch hyper-connection residual + 256-expert MoE + Layer-2 Engram). |
+| `src/model_minicpm5.{h,c}` | `"MALI" v3` backend for **MiniCPM5-2B** (42-layer dense `LlamaForCausalLM`, GQA 8:1, no QK-Norm, `Q4_0` / `Q4_0+Q8_head` / `Q8_0`, hardware SDOT decode & prefill, fused `add_rmsnorm_q8` & `swiglu_q8`, GQA-8 FlashDecoding, plus built-in 8-thread ARM64 CPU reference `--cpu`). |
 | `src/engram_stream.{h,c}` | `"MENG" v1` 4-thread async `O_DIRECT` Engram reader with CPU GGML `IQ4_NL` dequantization. |
 | `src/expert_cache.{h,c}` | Multi-slab GPU LRU routed-expert cache (`<= 1700 MB/slab`), 4-thread parallel `O_DIRECT` miss workers, and `qwen4_hot_experts.bin` warm-start persistence. |
-| `src/main.c` | Peeks the first 8 bytes of `-m <path>` (`"MALI"` + `version`) to auto-dispatch `v1` (`Qwen3Model`) vs. `v2` (`Qwen4Model`), manages prefix/snapshot caches, CLI, and `--profile`. |
+| `src/main.c` | Peeks the first 8 bytes of `-m <path>` (`"MALI"` + `version`) to auto-dispatch `v1` (`Qwen3Model`), `v2` (`Qwen4Model`), or `v3` (`MiniCPM5Model`), manages prefix/snapshot caches, CLI, `--interactive`, `--cpu`, and `--profile`. |
 
 ---
 
@@ -81,10 +83,28 @@ Defined in `src/engram_stream.c` (`MengHeader`, packed at offset `0`, payload at
 - `magic="MENG"`, `version=1`, `n_tables`, `n_rows`, `row_dim`, `row_bytes`, `quant_type` (`0 = IQ4_NL`, `1 = FP16`, `2 = FP32`), `ngram_order` (`2` or `3`), `hash_seed` (`uint64_t`).
 - Row index per table `t` uses deterministic SplitMix64 hashing (`engram_hash_row`) over `(table_idx, tok_m2, tok_m1, tok_cur)`. `IQ4_NL` rows store 32-value blocks of `2 B fp16 scale + 16 B nibbles` decoded via GGML `KVALUES_IQ4NL[16]`.
 
-### 2.4 `"MTOK" v1` (`qwen3_tok.bin` / `qwen4_tok.bin`)
+### 2.4 `"MALI" v3` (`models/minicpm5_2b_{q4,q4_q8h,q8}.bin`)
 
-Defined in `src/tokenizer.c` (`MtokHeader`, packed at offset `0`):
-- `magic="MTOK"`, `version=1`, `vocab_size`, `num_merges`, `num_special`, `bos_id`, `eos_id`, `pad_id`.
+Defined in `src/model_minicpm5.h` (`MaliV3Header`, 140 bytes packed at offset `0`, padded to `4096`; full details in [docs/minicpm5-spec.md](minicpm5-spec.md)):
+
+| Offset | Type | Field | MiniCPM5-2B Value |
+| :--- | :--- | :--- | :--- |
+| `0x00` | `char[4]` | `magic` | `"MALI"` |
+| `0x04` | `uint32_t` | `version` | `3` |
+| `0x08..0x14` | `uint32_t[4]` | `arch_id`, `flags`, `quant_type`, `lm_head_quant` | `1` (Llama/MiniCPM5), `0x4` (`ADD_BOS_RAW`), `0=Q4_0 / 1=Q8_0`, independent `lm_head` quant |
+| `0x18..0x34` | `uint32_t[8]` | `n_layers`, `dim`, `ffn_dim`, `n_heads`, `n_kv_heads`, `head_dim`, `vocab_size`, `max_pos_embed` | `42`, `2048`, `6144`, `16`, `2`, `128`, `130560`, `131072` |
+| `0x38..0x3C` | `float[2]` | `rope_theta`, `rms_eps` | `5000000.0`, `1e-6` |
+| `0x40..0x48` | `uint64_t`, `uint32_t` | `total_file_bytes`, `header_crc32` | Exact expected file length (truncation check) + sampled payload CRC32 |
+| `0x4C..0x8B` | `char[64]` | `model_name` | e.g. `"MiniCPM5-2B-Q4_0"` |
+
+- **Split `Q8_0` Packing:** Each 32-weight block stores `uvec4[2]` (32 signed `int8` packed in even/odd order `[0,2,4,6]`, `[1,3,5,7]` per 8-element group, matching `quantize_q8.comp` / `add_rmsnorm_q8.comp` directly for zero-unpack `dotPacked4x8EXT` `SDOT`) plus a separate `float16_t` scale (`max_abs / 127.0`).
+- **Payload (`0x1000`+):** `embed_tokens` (FP16 `mmap`'d on CPU with `MADV_RANDOM`) → `lm_head` (`quants` + `scales`) → `final_norm` (FP32) → 42 layers (`input_layernorm`, `post_attention_layernorm` + 7 projections `q,k,v,o,gate,up,down`).
+
+### 2.5 `"MTOK" v1` / `"MTOK" v2` (`qwen3_tok.bin` / `qwen4_tok.bin` / `minicpm5_tok.bin`)
+
+Defined in `src/tokenizer.c`:
+- **v1 (`32`-byte header):** `magic="MTOK"`, `version=1`, `vocab_size`, `num_merges`, `num_special`, `bos_id`, `eos_id`, `pad_id` (defaults to Qwen pre-tokenizer & ChatML).
+- **v2 (`40`-byte header):** appends `pretok_mode` (`1` = MiniCPM5/Llama-3 Unicode `\p{N}{1,3}` + 7-branch regex) and `chat_mode` (`1` = MiniCPM5 ChatML starting with `<s>` and emitting `<think>\n` in thinking mode).
 - Followed sequentially by: `vocab_size` entries of `(uint16 len, uint8[len])`, `num_merges` triples of `(uint32 left, uint32 right, uint32 merged)`, and `num_special` entries of `(uint32 id, uint16 len, uint8[len])`.
 
 ---
@@ -127,3 +147,17 @@ Defined in `src/tokenizer.c` (`MtokHeader`, packed at offset `0`):
 | `hc_residual.comp` | 4-branch hyper-connection expand / premix+LN / 4×4 postmix / collapse | `16 × 8 × 1` | Qwen4 |
 | `moe_route.comp` | FP32 softmax + exact top-K router (`<= 512` experts, `<= 16` top-K) | `16 × 1 × 1` | Qwen4 |
 | `q4_dense_mv.comp` | FP32 MatVec for MoE router (`mode=0`) and DeltaNet `decay`/`beta` (`mode=1,2`) | `16 × 1 × 1` | Qwen4 |
+| `rope_kv.comp` | Fused NeoX split-half RoPE (no QK-Norm) + FP16 KV append (decode & prefill) | `16 × 1 × 1` | MiniCPM5 |
+| `attn_gqa_split8.comp` | GQA-8 shared FlashDecoding Pass 1 (8 Q heads share 1 KV head in L1, up to 32 splits) | `16 × 8 × 1` | MiniCPM5 (`pos >= 64`) |
+| `add_rmsnorm_q8.comp` | Fused residual add + RMSNorm + direct block-major even/odd Q8_0 quantizer | `16 × 8 × 1` | MiniCPM5 (decode & prefill) |
+| `swiglu_q8.comp` | Fused batched `silu(gate) * up` + direct block-major Q8_0 quantizer | `16 × 1 × 1` | MiniCPM5 prefill |
+| `matvec_q4_sdot.comp` | Hardware `SDOT` Q4_0 × Q8_0 decode MatVec (`x_bias` identity) | `16 × 1 × 1` | MiniCPM5 |
+| `matvec_q4_sdot_wide.comp` | Split-K=4 hardware `SDOT` Q4_0 × Q8_0 decode MatVec (`53–63 GB/s`) | `16 × 4 × 1` | MiniCPM5 |
+| `matvec_q4_sdot_swiglu_wide.comp` | Split-K=4 fused `SDOT` Q4_0 `gate + up + SwiGLU` decode | `16 × 4 × 1` | MiniCPM5 Q4_0 |
+| `matvec_q4_swiglu.comp` | Fused `f16vec4` Q4_0 `gate + up + SwiGLU` decode (non-SDOT fallback) | `16 × 1 × 1` | MiniCPM5 |
+| `matmul_q4_fast.comp` | Ultra-lean `SDOT` Q4_0 × Q8_0 GEMM (`x_bias` saves 128 ops/block/SG) | `16 × 1 × 1` | MiniCPM5 Q4_0 prefill |
+| `matvec_q8.comp` | Zero-unpack hardware `SDOT` Q8_0 × Q8_0 decode MatVec | `16 × 1 × 1` | MiniCPM5 Q8_0 |
+| `matvec_q8_wide.comp` | Split-K=4 zero-unpack `SDOT` Q8_0 × Q8_0 decode MatVec | `16 × 4 × 1` | MiniCPM5 Q8_0 / Q8 head |
+| `matvec_q8_swiglu.comp` | Fused `SDOT` Q8_0 `gate + up + SwiGLU` decode | `16 × 1 × 1` | MiniCPM5 Q8_0 |
+| `matvec_q8_swiglu_wide.comp` | Split-K=4 fused `SDOT` Q8_0 `gate + up + SwiGLU` decode | `16 × 4 × 1` | MiniCPM5 Q8_0 |
+| `matmul_q8.comp` | Zero-unpack hardware `SDOT` Q8_0 × Q8_0 batched GEMM (`161 tok/s`) | `16 × 1 × 1` | MiniCPM5 Q8_0 prefill |

@@ -1,0 +1,2 @@
+-keep class com.malillm.core.inference.NativeBridge { *; }
+-keep class com.malillm.core.inference.NativeBridge$StreamCallback { *; }

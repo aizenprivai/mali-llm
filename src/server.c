@@ -11,168 +11,102 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
-/* ==================== Minimal Embedded Grid UI ==================== */
-static const char INDEX_HTML[] =
-"<!doctype html>\n"
-"<html lang=\"en\">\n"
-"<head>\n"
-"<meta charset=\"utf-8\">\n"
-"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
-"<title>mali-llm</title>\n"
-"<style>\n"
-":root{--bg:#f7f7f5;--panel:#ffffff;--code:#f0f0ec;--ink:#141413;--muted:#636360;--line:#d4d4cf;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}\n"
-"*{box-sizing:border-box;margin:0;padding:0}\n"
-"html,body{height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.5}\n"
-".shell{display:grid;grid-template-rows:auto auto 1fr auto;height:100dvh;max-width:960px;margin:0 auto;border-left:1px solid var(--line);border-right:1px solid var(--line);background:var(--panel)}\n"
-"header{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:12px}\n"
-"header .title{font-weight:700;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}\n"
-"header .meta{color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n"
-".metrics{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line);font-family:var(--mono);font-size:12px;background:var(--bg)}\n"
-".cell{padding:8px 12px;border-right:1px solid var(--line)}\n"
-".cell:last-child{border-right:none}\n"
-".cell .k{display:block;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}\n"
-".cell .v{font-weight:700;font-size:13px}\n"
-"#chat{overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}\n"
-".msg{border:1px solid var(--line);padding:10px 12px;background:var(--panel)}\n"
-".msg.user{background:var(--bg)}\n"
-".msg .role{font-family:var(--mono);font-size:11px;text-transform:uppercase;color:var(--muted);margin-bottom:4px;letter-spacing:.04em}\n"
-".msg .body{white-space:pre-wrap;word-break:break-word}\n"
-".msg .body code{font-family:var(--mono);font-size:12.5px;background:var(--code);border:1px solid var(--line);padding:1px 4px}\n"
-".msg .body pre{margin:8px 0;padding:10px;background:var(--code);border:1px solid var(--line);overflow-x:auto;white-space:pre}\n"
-".msg .body pre code{border:none;padding:0;background:transparent;font-size:12px}\n"
-".msg details{margin-bottom:8px;border:1px solid var(--line);padding:6px 8px;background:var(--bg);font-size:12px;color:var(--muted)}\n"
-".msg summary{cursor:pointer;font-family:var(--mono);font-size:11px;text-transform:uppercase}\n"
-".msg .tbody{white-space:pre-wrap;word-break:break-word;margin-top:4px}\n"
-"footer{border-top:1px solid var(--line);padding:12px 16px;background:var(--bg);display:grid;gap:8px}\n"
-".controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-family:var(--mono);font-size:12px;color:var(--muted)}\n"
-".controls label{display:inline-flex;align-items:center;gap:4px}\n"
-".controls input[type=number]{width:64px;padding:3px 5px;border:1px solid var(--line);background:var(--panel);font-family:var(--mono);font-size:12px;color:var(--ink)}\n"
-".composer{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:stretch}\n"
-"textarea{resize:none;min-height:56px;max-height:160px;padding:10px 12px;border:1px solid var(--line);background:var(--panel);font-family:var(--sans);font-size:14px;line-height:1.45;color:var(--ink)}\n"
-"textarea:focus{outline:1px solid var(--ink)}\n"
-"button{padding:0 14px;min-height:56px;border:1px solid var(--ink);background:var(--ink);color:var(--panel);font-family:var(--mono);font-size:12px;text-transform:uppercase;letter-spacing:.04em;cursor:pointer}\n"
-"button.sec{background:var(--panel);color:var(--ink);border-color:var(--line)}\n"
-"button:disabled{opacity:.4;cursor:not-allowed}\n"
-"@media(max-width:600px){.metrics{grid-template-columns:repeat(2,1fr)}.cell:nth-child(2){border-right:none}.cell:nth-child(1),.cell:nth-child(2){border-bottom:1px solid var(--line)}header{flex-direction:column;align-items:flex-start}}\n"
-"</style>\n"
-"</head>\n"
-"<body>\n"
-"<div class=\"shell\">\n"
-"  <header>\n"
-"    <span class=\"title\">mali-llm</span>\n"
-"    <span class=\"meta\" id=\"hw\">loading...</span>\n"
-"  </header>\n"
-"  <div class=\"metrics\">\n"
-"    <div class=\"cell\"><span class=\"k\">Read (Prefill)</span><span class=\"v\" id=\"m-read\">-- tok/s</span></div>\n"
-"    <div class=\"cell\"><span class=\"k\">Write (Decode)</span><span class=\"v\" id=\"m-write\">-- tok/s</span></div>\n"
-"    <div class=\"cell\"><span class=\"k\">Tokens (In/Out)</span><span class=\"v\" id=\"m-tok\">0 / 0</span></div>\n"
-"    <div class=\"cell\"><span class=\"k\">Status</span><span class=\"v\" id=\"m-stat\">READY</span></div>\n"
-"  </div>\n"
-"  <main id=\"chat\"></main>\n"
-"  <footer>\n"
-"    <div class=\"controls\">\n"
-"      <label><input type=\"checkbox\" id=\"think\" checked> think</label>\n"
-"      <label>temp <input type=\"number\" id=\"temp\" value=\"0.6\" step=\"0.1\" min=\"0\" max=\"2\"></label>\n"
-"      <label>top_p <input type=\"number\" id=\"topp\" value=\"0.95\" step=\"0.05\" min=\"0.1\" max=\"1\"></label>\n"
-"      <label>max_tok <input type=\"number\" id=\"maxtok\" value=\"512\" step=\"64\" min=\"16\" max=\"4096\"></label>\n"
-"    </div>\n"
-"    <div class=\"composer\">\n"
-"      <textarea id=\"inp\" rows=\"2\" placeholder=\"Message mali-llm...\"></textarea>\n"
-"      <button id=\"send\">Send</button>\n"
-"      <button id=\"clear\" class=\"sec\">Clear</button>\n"
-"    </div>\n"
-"  </footer>\n"
-"</div>\n"
-"<script>\n"
-"const chat=document.getElementById('chat'),inp=document.getElementById('inp'),sendBtn=document.getElementById('send'),clearBtn=document.getElementById('clear'),thinkBox=document.getElementById('think');\n"
-"const mRead=document.getElementById('m-read'),mWrite=document.getElementById('m-write'),mTok=document.getElementById('m-tok'),mStat=document.getElementById('m-stat'),hw=document.getElementById('hw');\n"
-"let history=[],ctrl=null,promptTok=0,isMoe=false;\n"
-"function loadHealth(){fetch('/health',{cache:'no-store'}).then(r=>r.json()).then(d=>{isMoe=(d.expert_hit_rate!==undefined);let s=`${d.model} | ${d.device}${d.sdot?' (SDOT)':''} | L${d.layers} D${d.dim} | ${(d.gpu_mb||0).toFixed(1)} MB`;if(isMoe){s+=` | hit ${(d.expert_hit_rate*100).toFixed(1)}% | cache ${(d.cache_mb||0).toFixed(0)} MB`;}hw.textContent=s;});}\n"
-"loadHealth();\n"
-"function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}\n"
-"function fmtInline(s){return escHtml(s).replace(/`([^`\\n]+)`/g,'<code>$1</code>').replace(/\\*\\*([^\\*\\n]+)\\*\\*/g,'<strong>$1</strong>');}\n"
-"function fmtMd(raw){\n"
-"  const parts=raw.split(/```([a-zA-Z0-9_+-]*)[ \\t]*\\n?/);\n"
-"  let out='';\n"
-"  for(let i=0;i<parts.length;i++){\n"
-"    if(i%2===0){out+=fmtInline(parts[i]);}\n"
-"    else{const code=parts[i+1]||'';out+='<pre><code>'+escHtml(code.replace(/\\n$/,''))+'</code></pre>';i++;}\n"
-"  }\n"
-"  return out;\n"
-"}\n"
-"function addMsg(role,text){\n"
-"  const el=document.createElement('div');el.className='msg '+role;\n"
-"  el.innerHTML='<div class=\"role\">'+role+'</div><div class=\"body\"></div>';\n"
-"  const body=el.querySelector('.body');body.textContent=text;chat.appendChild(el);chat.scrollTop=chat.scrollHeight;return el;\n"
-"}\n"
-"function renderAssistant(el,raw){\n"
-"  const body=el.querySelector('.body');\n"
-"  const s=raw.indexOf('<think>'),e=raw.indexOf('</think>');\n"
-"  if(s===0){\n"
-"    const thinkTxt=e>=0?raw.slice(7,e).trim():raw.slice(7).trim();\n"
-"    const ansTxt=e>=0?raw.slice(e+8).replace(/^\\s+/,''):'';\n"
-"    let det=el.querySelector('details');\n"
-"    if(!det){det=document.createElement('details');det.open=(e<0);det.innerHTML='<summary>thinking</summary><div class=\"tbody\"></div>';el.insertBefore(det,body);}\n"
-"    det.querySelector('.tbody').textContent=thinkTxt;\n"
-"    if(e>=0&&det.dataset.closed!=='1'){det.open=false;det.dataset.closed='1';}\n"
-"    body.innerHTML=fmtMd(ansTxt);\n"
-"  }else{body.innerHTML=fmtMd(raw);}\n"
-"  chat.scrollTop=chat.scrollHeight;\n"
-"}\n"
-"async function run(){\n"
-"  if(ctrl){ctrl.abort();return;}\n"
-"  const txt=inp.value.trim();if(!txt)return;\n"
-"  inp.value='';history.push({role:'user',content:txt});addMsg('user',txt);\n"
-"  const aEl=addMsg('assistant','');let acc='',lastDec=0,lastTok=0,dirty=false,rafTimer=null;\n"
-"  function flushUI(){\n"
-"    if(rafTimer){clearTimeout(rafTimer);rafTimer=null;}\n"
-"    if(!dirty)return;dirty=false;\n"
-"    renderAssistant(aEl,acc);\n"
-"    if(lastTok>0){mWrite.textContent=lastDec.toFixed(2)+' tok/s';mTok.textContent=promptTok+' / '+lastTok;}\n"
-"  }\n"
-"  function schedUI(){dirty=true;if(!rafTimer){rafTimer=setTimeout(()=>requestAnimationFrame(flushUI),70);}}\n"
-"  ctrl=new AbortController();sendBtn.textContent='Stop';mStat.textContent='PREFILL';\n"
-"  try{\n"
-"    const res=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:ctrl.signal,body:JSON.stringify({\n"
-"      messages:history,temperature:parseFloat(document.getElementById('temp').value)||0,\n"
-"      top_p:parseFloat(document.getElementById('topp').value)||0.95,\n"
-"      max_tokens:parseInt(document.getElementById('maxtok').value,10)||512,\n"
-"      think:thinkBox.checked\n"
-"    })});\n"
-"    const reader=res.body.getReader(),dec=new TextDecoder();let buf='',ev='';\n"
-"    while(true){\n"
-"      const {value,done}=await reader.read();if(done)break;\n"
-"      buf+=dec.decode(value,{stream:true});\n"
-"      let nl;while((nl=buf.indexOf('\\n'))>=0){\n"
-"        const line=buf.slice(0,nl).replace(/\\r$/,'');buf=buf.slice(nl+1);\n"
-"        if(line.startsWith('event:')){ev=line.slice(6).trim();}\n"
-"        else if(line.startsWith('data:')){\n"
-"          const d=JSON.parse(line.slice(5).trim());\n"
-"          if(ev==='stats'){promptTok=d.tokens;mRead.textContent=d.tok_s.toFixed(2)+' tok/s';mTok.textContent=promptTok+' / 0';mStat.textContent='DECODE';}\n"
-"          else if(ev==='token'){acc+=d.text;lastDec=d.decode_tok_s;lastTok=d.tokens;schedUI();}\n"
-"          else if(ev==='done'){flushUI();mRead.textContent=d.prefill_tok_s.toFixed(2)+' tok/s';mWrite.textContent=d.decode_tok_s.toFixed(2)+' tok/s';mTok.textContent=d.prompt_tokens+' / '+d.gen_tokens;if(isMoe)loadHealth();}\n"
-"        }\n"
-"      }\n"
-"    }\n"
-"    flushUI();\n"
-"    if(acc){const e=acc.indexOf('</think>');history.push({role:'assistant',content:e>=0?acc.slice(e+8).trim():acc});}\n"
-"    mStat.textContent='READY';\n"
-"  }catch(err){flushUI();mStat.textContent=(err.name==='AbortError')?'STOPPED':'ERROR';}\n"
-"  finally{ctrl=null;sendBtn.textContent='Send';}\n"
-"}\n"
-"sendBtn.onclick=run;\n"
-"clearBtn.onclick=()=>{if(ctrl)ctrl.abort();history=[];chat.innerHTML='';mTok.textContent='0 / 0';mStat.textContent='READY';fetch('/api/reset',{method:'POST'}).catch(()=>{});};\n"
-"thinkBox.onchange=()=>{fetch('/api/reset',{method:'POST'}).catch(()=>{});};\n"
-"inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run();}});\n"
-"</script>\n"
-"</body>\n"
-"</html>\n";
-
-/* ==================== Minimal Socket, UTF-8 & JSON Utilities ==================== */
+/* Minimal fallback HTML only if web/index.html is missing on disk */
+static const char FALLBACK_HTML[] =
+"<!doctype html><html><head><meta charset=\"utf-8\"><title>mali-llm</title></head>"
+"<body style=\"font-family:system-ui;padding:32px;background:#FAF9F5;color:#141413\">"
+"<h2>mali-llm server running</h2>"
+"<p>Frontend assets not found in <code>web/</code>. Start <code>mali-llm</code> from the project root directory.</p>"
+"</body></html>\n";
 
 static volatile sig_atomic_t g_stop_server = 0;
+static pthread_mutex_t g_infer_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_meta_lock  = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_chats_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    char     model_id[96];
+    char     model_name[128];
+    char     quant[48];
+    char     backend_mode[16];
+    char     device_name[128];
+    uint32_t n_layers;
+    uint32_t dim;
+    uint32_t max_seq_len;
+    size_t   gpu_mem_bytes;
+    bool     has_sdot;
+    bool     is_moe;
+    bool     supports_cpu;
+    bool     implicit_think;
+    double   moe_hit_rate;
+    double   moe_cache_mb;
+    bool     busy;
+    char     loading_model[96];
+} EngineSnapshot;
+
+static EngineSnapshot g_snap;
+static char          *g_snap_models_json = NULL;
+static char           g_web_root[512] = "web";
+
+static void detect_web_root(void) {
+    struct stat st;
+    if (stat("web/index.html", &st) == 0) {
+        snprintf(g_web_root, sizeof(g_web_root), "web");
+        return;
+    }
+    char exe[512];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1u);
+    if (n > 0) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            snprintf(g_web_root, sizeof(g_web_root), "%.480s/web", exe);
+            return;
+        }
+    }
+    snprintf(g_web_root, sizeof(g_web_root), "web");
+}
+
+/* Must be called while holding g_infer_lock (or before accepting clients). */
+static void refresh_meta_snapshot(const ServerEngine *engine) {
+    EngineInfo info;
+    if (engine->get_info) engine->get_info(engine->impl, &info);
+    else info = engine->info;
+
+    double hit = 0.0, cmb = 0.0;
+    if (info.is_moe && engine->get_moe_stats) {
+        engine->get_moe_stats(engine->impl, &hit, &cmb);
+    }
+
+    char *mjson = NULL;
+    if (engine->list_models_json) {
+        mjson = engine->list_models_json(engine->impl);
+    }
+
+    pthread_mutex_lock(&g_meta_lock);
+    snprintf(g_snap.model_id,     sizeof(g_snap.model_id),     "%s", info.model_id     ? info.model_id     : "");
+    snprintf(g_snap.model_name,   sizeof(g_snap.model_name),   "%s", info.model_name   ? info.model_name   : "mali-llm");
+    snprintf(g_snap.quant,        sizeof(g_snap.quant),        "%s", info.quant        ? info.quant        : "");
+    snprintf(g_snap.backend_mode, sizeof(g_snap.backend_mode), "%s", info.backend_mode ? info.backend_mode : "gpu");
+    snprintf(g_snap.device_name,  sizeof(g_snap.device_name),  "%s", info.device_name  ? info.device_name  : "Vulkan");
+    g_snap.n_layers       = info.n_layers;
+    g_snap.dim            = info.dim;
+    g_snap.max_seq_len    = info.max_seq_len;
+    g_snap.gpu_mem_bytes  = info.gpu_mem_bytes;
+    g_snap.has_sdot       = info.has_sdot;
+    g_snap.is_moe         = info.is_moe;
+    g_snap.supports_cpu   = info.supports_cpu;
+    g_snap.implicit_think = info.implicit_think;
+    g_snap.moe_hit_rate   = hit;
+    g_snap.moe_cache_mb   = cmb;
+    free(g_snap_models_json);
+    g_snap_models_json = mjson;
+    pthread_mutex_unlock(&g_meta_lock);
+}
 
 static void handle_stop_signal(int sig) {
     (void)sig;
@@ -192,8 +126,6 @@ static int send_all(int fd, const char *buf, size_t len) {
     return 0;
 }
 
-/* Returns length of leading prefix in buf[0..len) ending on a complete UTF-8 codepoint.
- * Holds back 1..3 trailing bytes of a valid incomplete lead+continuation sequence. */
 static size_t utf8_complete_len(const uint8_t *buf, size_t len) {
     size_t i = 0;
     while (i < len) {
@@ -208,10 +140,7 @@ static size_t utf8_complete_len(const uint8_t *buf, size_t len) {
         if (i + seq > len) {
             bool valid_partial = true;
             for (size_t k = i + 1; k < len; k++) {
-                if ((buf[k] & 0xC0u) != 0x80u) {
-                    valid_partial = false;
-                    break;
-                }
+                if ((buf[k] & 0xC0u) != 0x80u) { valid_partial = false; break; }
             }
             if (valid_partial) return i;
             i++;
@@ -235,11 +164,8 @@ static size_t json_escape(const char *src, size_t src_len, char *dst, size_t dst
             case '\r': dst[w++] = '\\'; dst[w++] = 'r';  break;
             case '\t': dst[w++] = '\\'; dst[w++] = 't';  break;
             default:
-                if (c < 0x20u) {
-                    w += (size_t)snprintf(dst + w, dst_cap - w, "\\u%04x", c);
-                } else {
-                    dst[w++] = (char)c;
-                }
+                if (c < 0x20u) w += (size_t)snprintf(dst + w, dst_cap - w, "\\u%04x", c);
+                else dst[w++] = (char)c;
                 break;
         }
     }
@@ -252,7 +178,6 @@ static const char *skip_ws(const char *p) {
     return p;
 }
 
-/* Parse a JSON string starting at opening '"'; returns newly allocated UTF-8 string. */
 static char *parse_json_string(const char **pp) {
     const char *p = skip_ws(*pp);
     if (*p != '\"') return NULL;
@@ -310,15 +235,60 @@ static char *parse_json_string(const char **pp) {
     return out;
 }
 
+/* Top-level JSON key finder (skips nested {} and [] and string contents properly) */
 static const char *find_json_key(const char *json, const char *key) {
-    char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(json, pat);
-    if (!p) return NULL;
-    p += strlen(pat);
-    p = skip_ws(p);
-    if (*p != ':') return NULL;
-    return skip_ws(p + 1);
+    const char *p = skip_ws(json);
+    if (*p != '{') return NULL;
+    p++;
+    size_t klen = strlen(key);
+    int depth = 0;
+    while (*p) {
+        p = skip_ws(p);
+        if (*p == '\0' || (*p == '}' && depth == 0)) break;
+        if (*p == ',' && depth == 0) { p++; continue; }
+        if (depth == 0 && *p == '\"') {
+            const char *ks = p + 1;
+            const char *q = ks;
+            while (*q && *q != '\"') {
+                if (*q == '\\' && q[1]) q += 2;
+                else q++;
+            }
+            size_t found_len = (size_t)(q - ks);
+            const char *after_key = (*q == '\"') ? skip_ws(q + 1) : q;
+            if (*after_key == ':') {
+                const char *val = skip_ws(after_key + 1);
+                if (found_len == klen && memcmp(ks, key, klen) == 0) {
+                    return val;
+                }
+                /* Skip value */
+                p = val;
+                if (*p == '\"') {
+                    p++;
+                    while (*p && *p != '\"') { if (*p == '\\' && p[1]) p += 2; else p++; }
+                    if (*p == '\"') p++;
+                } else if (*p == '{' || *p == '[') {
+                    int d = 1;
+                    p++;
+                    while (*p && d > 0) {
+                        if (*p == '\"') {
+                            p++;
+                            while (*p && *p != '\"') { if (*p == '\\' && p[1]) p += 2; else p++; }
+                            if (*p == '\"') p++;
+                        } else {
+                            if (*p == '{' || *p == '[') d++;
+                            else if (*p == '}' || *p == ']') d--;
+                            p++;
+                        }
+                    }
+                } else {
+                    while (*p && *p != ',' && *p != '}') p++;
+                }
+                continue;
+            }
+        }
+        p++;
+    }
+    return NULL;
 }
 
 typedef struct {
@@ -326,26 +296,56 @@ typedef struct {
     char *content;
 } OwnedMsg;
 
-static size_t parse_chat_request(const char *body, OwnedMsg **out_msgs, GenParams *gp) {
-    gp->temperature      = 0.6f;
+typedef struct {
+    char     model_id[96];
+    char     backend[16];
+    uint32_t ctx_len;
+    bool     has_model;
+    bool     has_backend;
+    bool     has_ctx;
+    bool     user_set_temp;
+    bool     user_set_topk;
+} ChatMetaReq;
+
+static size_t parse_chat_request(const char *body, OwnedMsg **out_msgs,
+                                 GenParams *gp, ChatMetaReq *meta) {
+    memset(meta, 0, sizeof(*meta));
+    gp->temperature      = 0.7f;
     gp->top_p            = 0.95f;
     gp->top_k            = 20u;
     gp->min_p            = 0.0f;
     gp->presence_penalty = 0.0f;
     gp->repeat_penalty   = 1.0f;
-    gp->max_tokens       = 512u;
+    gp->max_tokens       = 1024u;
     gp->enable_thinking  = true;
 
     const char *v;
-    if ((v = find_json_key(body, "temperature")) != NULL)      gp->temperature = strtof(v, NULL);
+    if ((v = find_json_key(body, "model")) != NULL && *v == '\"') {
+        const char *p = v;
+        char *s = parse_json_string(&p);
+        if (s && s[0]) { snprintf(meta->model_id, sizeof(meta->model_id), "%s", s); meta->has_model = true; }
+        free(s);
+    }
+    if ((v = find_json_key(body, "backend")) != NULL && *v == '\"') {
+        const char *p = v;
+        char *s = parse_json_string(&p);
+        if (s && s[0]) { snprintf(meta->backend, sizeof(meta->backend), "%s", s); meta->has_backend = true; }
+        free(s);
+    }
+    if ((v = find_json_key(body, "ctx")) != NULL) {
+        meta->ctx_len = (uint32_t)strtoul(v, NULL, 10);
+        if (meta->ctx_len >= 512u) meta->has_ctx = true;
+    }
+    if ((v = find_json_key(body, "temperature")) != NULL)      { gp->temperature = strtof(v, NULL); meta->user_set_temp = true; }
     if ((v = find_json_key(body, "top_p")) != NULL)            gp->top_p = strtof(v, NULL);
-    if ((v = find_json_key(body, "top_k")) != NULL)            gp->top_k = (uint32_t)strtoul(v, NULL, 10);
+    if ((v = find_json_key(body, "top_k")) != NULL)            { gp->top_k = (uint32_t)strtoul(v, NULL, 10); meta->user_set_topk = true; }
     if ((v = find_json_key(body, "min_p")) != NULL)            gp->min_p = strtof(v, NULL);
     if ((v = find_json_key(body, "presence_penalty")) != NULL) gp->presence_penalty = strtof(v, NULL);
+    if ((v = find_json_key(body, "repeat_penalty")) != NULL)   gp->repeat_penalty = strtof(v, NULL);
     if ((v = find_json_key(body, "max_tokens")) != NULL)       gp->max_tokens = (uint32_t)strtoul(v, NULL, 10);
     if ((v = find_json_key(body, "think")) != NULL)            gp->enable_thinking = (strncmp(v, "true", 4) == 0);
-    if (gp->max_tokens == 0) gp->max_tokens = 256;
-    if (gp->max_tokens > 4096) gp->max_tokens = 4096;
+    if (gp->max_tokens == 0) gp->max_tokens = 512;
+    if (gp->max_tokens > 8192) gp->max_tokens = 8192;
 
     OwnedMsg *msgs = NULL;
     size_t n_msgs = 0, cap = 0;
@@ -410,7 +410,7 @@ static size_t parse_chat_request(const char *body, OwnedMsg **out_msgs, GenParam
     return n_msgs;
 }
 
-/* ==================== SSE Streaming Callbacks (with UTF-8 buffering) ==================== */
+/* ==================== SSE Streaming Callbacks ==================== */
 
 typedef struct {
     int      fd;
@@ -458,7 +458,6 @@ static bool sse_on_token(const char *piece, size_t piece_len, uint32_t token_id,
     c->last_decode_tok_s = decode_tok_s;
     c->last_gen_tokens   = gen_tokens;
 
-    /* Combine held trailing incomplete UTF-8 bytes (0..3 bytes) with new piece */
     uint8_t stack_buf[512];
     size_t total = c->utf8_len + piece_len;
     uint8_t *comb = (total <= sizeof(stack_buf)) ? stack_buf : (uint8_t *)malloc(total);
@@ -469,10 +468,7 @@ static bool sse_on_token(const char *piece, size_t piece_len, uint32_t token_id,
 
     size_t emit_len = utf8_complete_len(comb, total);
     size_t rem      = total - emit_len;
-    if (rem > sizeof(c->utf8_pend)) {
-        emit_len = total;
-        rem = 0;
-    }
+    if (rem > sizeof(c->utf8_pend)) { emit_len = total; rem = 0; }
     if (rem > 0) memcpy(c->utf8_pend, comb + emit_len, rem);
     c->utf8_len = rem;
 
@@ -480,7 +476,6 @@ static bool sse_on_token(const char *piece, size_t piece_len, uint32_t token_id,
     if (emit_len > 0) {
         ok = sse_emit_text(c, (const char *)comb, emit_len, token_id, decode_tok_s, gen_tokens);
     }
-
     if (comb != stack_buf) free(comb);
     return ok;
 }
@@ -493,27 +488,88 @@ static void sse_flush_utf8(SseClient *c) {
     }
 }
 
-/* ==================== HTTP Request Handling ==================== */
+/* ==================== Static File & JSON Helpers ==================== */
 
-static pthread_mutex_t g_infer_lock = PTHREAD_MUTEX_INITIALIZER;
+static void send_json_resp(int fd, int status_code, const char *status_text,
+                           const char *body, size_t body_len) {
+    char hdr[320];
+    int hn = snprintf(hdr, sizeof(hdr),
+                      "HTTP/1.1 %d %s\r\n"
+                      "Content-Type: application/json; charset=utf-8\r\n"
+                      "Cache-Control: no-store\r\n"
+                      "Access-Control-Allow-Origin: *\r\n"
+                      "Content-Length: %zu\r\n"
+                      "Connection: close\r\n\r\n",
+                      status_code, status_text, body_len);
+    send_all(fd, hdr, (size_t)hn);
+    if (body && body_len > 0) send_all(fd, body, body_len);
+}
+
+static bool serve_static_file(int fd, const char *file_path, const char *content_type) {
+    FILE *f = fopen(file_path, "rb");
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    long sz = ftell(f);
+    if (sz < 0 || sz > 8 * 1024 * 1024) { fclose(f); return false; }
+    rewind(f);
+
+    char *data = (char *)malloc((size_t)sz + 1u);
+    if (!data) { fclose(f); return false; }
+    size_t nr = fread(data, 1, (size_t)sz, f);
+    fclose(f);
+
+    char hdr[320];
+    int hn = snprintf(hdr, sizeof(hdr),
+                      "HTTP/1.1 200 OK\r\n"
+                      "Content-Type: %s\r\n"
+                      "Cache-Control: no-store\r\n"
+                      "Content-Length: %zu\r\n"
+                      "Connection: close\r\n\r\n",
+                      content_type, nr);
+    send_all(fd, hdr, (size_t)hn);
+    send_all(fd, data, nr);
+    free(data);
+    return true;
+}
+
+static bool serve_web_asset(int fd, const char *name, const char *content_type) {
+    char p[640];
+    snprintf(p, sizeof(p), "%s/%s", g_web_root, name);
+    if (serve_static_file(fd, p, content_type)) return true;
+    if (strcmp(g_web_root, "web") != 0) {
+        snprintf(p, sizeof(p), "web/%s", name);
+        return serve_static_file(fd, p, content_type);
+    }
+    return false;
+}
+
+static void query_info(const ServerEngine *engine, EngineInfo *out) {
+    if (engine->get_info) engine->get_info(engine->impl, out);
+    else *out = engine->info;
+}
+
+/* ==================== HTTP Request Handler ==================== */
 
 static void handle_client(const ServerEngine *engine, int cfd) {
-    size_t cap = 16384, len = 0;
+    size_t cap = 32768, len = 0;
     char *req = (char *)malloc(cap);
     if (!req) return;
 
     const char *hdr_end = NULL;
     size_t content_length = 0;
     size_t hdr_bytes = 0;
+    const size_t max_req = 4u * 1024u * 1024u;
 
-    while (len < 1024u * 1024u) {
+    while (len < max_req) {
         if (len + 4096 >= cap) {
-            cap *= 2;
-            char *nb = (char *)realloc(req, cap);
+            size_t ncap = cap * 2u;
+            if (ncap > max_req + 4096u) ncap = max_req + 4096u;
+            char *nb = (char *)realloc(req, ncap);
             if (!nb) { free(req); return; }
             req = nb;
+            cap = ncap;
         }
-        ssize_t n = recv(cfd, req + len, cap - len - 1, 0);
+        ssize_t n = recv(cfd, req + len, cap - len - 1u, 0);
         if (n <= 0) break;
         len += (size_t)n;
         req[len] = '\0';
@@ -532,98 +588,217 @@ static void handle_client(const ServerEngine *engine, int cfd) {
         if (hdr_end && len >= hdr_bytes + content_length) break;
     }
 
-    if (!hdr_end) {
-        free(req);
-        return;
-    }
+    if (!hdr_end) { free(req); return; }
 
     char method[16] = {0}, path[256] = {0};
     sscanf(req, "%15s %255s", method, path);
+    /* Strip query string for routing */
+    char *qmark = strchr(path, '?');
+    if (qmark) *qmark = '\0';
 
     if (strcmp(method, "OPTIONS") == 0) {
         const char *resp =
             "HTTP/1.1 204 No Content\r\n"
             "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: Content-Type\r\n"
+            "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
+            "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
             "Connection: close\r\n\r\n";
         send_all(cfd, resp, strlen(resp));
-    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0) {
-        char hdr[256];
-        size_t blen = strlen(INDEX_HTML);
-        int hn = snprintf(hdr, sizeof(hdr),
-                          "HTTP/1.1 200 OK\r\n"
-                          "Content-Type: text/html; charset=utf-8\r\n"
-                          "Cache-Control: no-store\r\n"
-                          "Content-Length: %zu\r\n"
-                          "Connection: close\r\n\r\n",
-                          blen);
-        send_all(cfd, hdr, (size_t)hn);
-        send_all(cfd, INDEX_HTML, blen);
+    } else if (strcmp(method, "GET") == 0 && (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)) {
+        if (!serve_web_asset(cfd, "index.html", "text/html; charset=utf-8")) {
+            char hdr[256];
+            size_t blen = strlen(FALLBACK_HTML);
+            int hn = snprintf(hdr, sizeof(hdr),
+                              "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                              "Cache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                              blen);
+            send_all(cfd, hdr, (size_t)hn);
+            send_all(cfd, FALLBACK_HTML, blen);
+        }
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/app.css") == 0) {
+        if (!serve_web_asset(cfd, "app.css", "text/css; charset=utf-8")) {
+            send_json_resp(cfd, 404, "Not Found", "{\"error\":\"app.css not found\"}", 29);
+        }
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/app.js") == 0) {
+        if (!serve_web_asset(cfd, "app.js", "application/javascript; charset=utf-8")) {
+            send_json_resp(cfd, 404, "Not Found", "{\"error\":\"app.js not found\"}", 28);
+        }
     } else if (strcmp(method, "GET") == 0 && strcmp(path, "/health") == 0) {
-        char body[640];
+        EngineSnapshot s;
+        pthread_mutex_lock(&g_meta_lock);
+        s = g_snap;
+        pthread_mutex_unlock(&g_meta_lock);
+
+        char body[1024];
         int bn;
-        if (engine->info.is_moe && engine->get_moe_stats) {
-            double hit_rate = 0.0, cache_mb = 0.0;
-            engine->get_moe_stats(engine->impl, &hit_rate, &cache_mb);
+        if (s.is_moe) {
             bn = snprintf(body, sizeof(body),
-                          "{\"status\":\"ok\",\"model\":\"%s\",\"device\":\"%s\","
+                          "{\"status\":\"ok\",\"busy\":%s,\"loading_model\":\"%s\","
+                          "\"model_id\":\"%s\",\"model\":\"%s\",\"quant\":\"%s\","
+                          "\"backend\":\"%s\",\"supports_cpu\":%s,\"implicit_think\":%s,\"device\":\"%s\","
                           "\"sdot\":%s,\"layers\":%u,\"dim\":%u,\"max_seq_len\":%u,\"gpu_mb\":%.2f,"
                           "\"expert_hit_rate\":%.4f,\"cache_mb\":%.2f}",
-                          engine->info.model_name ? engine->info.model_name : "qwen4",
-                          engine->info.device_name ? engine->info.device_name : "Vulkan",
-                          engine->info.has_sdot ? "true" : "false",
-                          engine->info.n_layers, engine->info.dim, engine->info.max_seq_len,
-                          (double)engine->info.gpu_mem_bytes / (1024.0 * 1024.0),
-                          hit_rate, cache_mb);
+                          s.busy ? "true" : "false", s.loading_model,
+                          s.model_id, s.model_name, s.quant,
+                          s.backend_mode, s.supports_cpu ? "true" : "false",
+                          s.implicit_think ? "true" : "false", s.device_name,
+                          s.has_sdot ? "true" : "false",
+                          s.n_layers, s.dim, s.max_seq_len,
+                          (double)s.gpu_mem_bytes / (1024.0 * 1024.0),
+                          s.moe_hit_rate, s.moe_cache_mb);
         } else {
             bn = snprintf(body, sizeof(body),
-                          "{\"status\":\"ok\",\"model\":\"%s\",\"device\":\"%s\","
+                          "{\"status\":\"ok\",\"busy\":%s,\"loading_model\":\"%s\","
+                          "\"model_id\":\"%s\",\"model\":\"%s\",\"quant\":\"%s\","
+                          "\"backend\":\"%s\",\"supports_cpu\":%s,\"implicit_think\":%s,\"device\":\"%s\","
                           "\"sdot\":%s,\"layers\":%u,\"dim\":%u,\"max_seq_len\":%u,\"gpu_mb\":%.2f}",
-                          engine->info.model_name ? engine->info.model_name : "qwen3",
-                          engine->info.device_name ? engine->info.device_name : "Vulkan",
-                          engine->info.has_sdot ? "true" : "false",
-                          engine->info.n_layers, engine->info.dim, engine->info.max_seq_len,
-                          (double)engine->info.gpu_mem_bytes / (1024.0 * 1024.0));
+                          s.busy ? "true" : "false", s.loading_model,
+                          s.model_id, s.model_name, s.quant,
+                          s.backend_mode, s.supports_cpu ? "true" : "false",
+                          s.implicit_think ? "true" : "false", s.device_name,
+                          s.has_sdot ? "true" : "false",
+                          s.n_layers, s.dim, s.max_seq_len,
+                          (double)s.gpu_mem_bytes / (1024.0 * 1024.0));
         }
-        char hdr[256];
-        int hn = snprintf(hdr, sizeof(hdr),
-                          "HTTP/1.1 200 OK\r\n"
-                          "Content-Type: application/json\r\n"
-                          "Cache-Control: no-store\r\n"
-                          "Access-Control-Allow-Origin: *\r\n"
-                          "Content-Length: %d\r\n"
-                          "Connection: close\r\n\r\n",
-                          bn);
-        send_all(cfd, hdr, (size_t)hn);
-        send_all(cfd, body, (size_t)bn);
+        send_json_resp(cfd, 200, "OK", body, (size_t)bn);
+    } else if (strcmp(method, "GET") == 0 &&
+               (strcmp(path, "/api/models") == 0 || strcmp(path, "/v1/models") == 0)) {
+        char *json_copy = NULL;
+        pthread_mutex_lock(&g_meta_lock);
+        if (g_snap_models_json) json_copy = strdup(g_snap_models_json);
+        pthread_mutex_unlock(&g_meta_lock);
+
+        if (json_copy) {
+            send_json_resp(cfd, 200, "OK", json_copy, strlen(json_copy));
+            free(json_copy);
+        } else {
+            EngineSnapshot s;
+            pthread_mutex_lock(&g_meta_lock);
+            s = g_snap;
+            pthread_mutex_unlock(&g_meta_lock);
+            char body[512];
+            int bn = snprintf(body, sizeof(body),
+                              "{\"active_model\":\"%s\",\"models\":[{\"id\":\"%s\",\"name\":\"%s\",\"available\":true,\"active\":true}]}",
+                              s.model_id, s.model_id, s.model_name);
+            send_json_resp(cfd, 200, "OK", body, (size_t)bn);
+        }
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/models/select") == 0) {
+        if (!engine->select_model) {
+            send_json_resp(cfd, 501, "Not Implemented", "{\"error\":\"Dynamic switching disabled\"}", 38);
+        } else {
+            const char *body = req + hdr_bytes;
+            char model_id[128] = {0};
+            char backend[16] = "gpu";
+            uint32_t ctx_len = 0;
+
+            const char *v;
+            if ((v = find_json_key(body, "model")) != NULL && *v == '\"') {
+                const char *p = v;
+                char *s = parse_json_string(&p);
+                if (s) { snprintf(model_id, sizeof(model_id), "%s", s); free(s); }
+            }
+            if ((v = find_json_key(body, "backend")) != NULL && *v == '\"') {
+                const char *p = v;
+                char *s = parse_json_string(&p);
+                if (s) { snprintf(backend, sizeof(backend), "%s", s); free(s); }
+            }
+            if ((v = find_json_key(body, "ctx")) != NULL) {
+                ctx_len = (uint32_t)strtoul(v, NULL, 10);
+            }
+
+            if (!model_id[0]) {
+                send_json_resp(cfd, 400, "Bad Request", "{\"error\":\"missing model\"}", 25);
+            } else {
+                bool want_cpu = (strcmp(backend, "cpu") == 0);
+                double load_ms = 0.0;
+                char err_msg[256] = {0};
+                EngineInfo info;
+
+                pthread_mutex_lock(&g_infer_lock);
+                pthread_mutex_lock(&g_meta_lock);
+                snprintf(g_snap.loading_model, sizeof(g_snap.loading_model), "%s", model_id);
+                g_snap.busy = true;
+                pthread_mutex_unlock(&g_meta_lock);
+
+                int rc = engine->select_model(engine->impl, model_id, ctx_len, want_cpu,
+                                              &load_ms, err_msg, sizeof(err_msg));
+                query_info(engine, &info);
+                refresh_meta_snapshot(engine);
+
+                pthread_mutex_lock(&g_meta_lock);
+                g_snap.loading_model[0] = '\0';
+                g_snap.busy = false;
+                pthread_mutex_unlock(&g_meta_lock);
+                pthread_mutex_unlock(&g_infer_lock);
+
+                if (rc != 0) {
+                    char eesc[512], resp[640];
+                    json_escape(err_msg, strlen(err_msg), eesc, sizeof(eesc));
+                    int rn = snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}", eesc);
+                    send_json_resp(cfd, 400, "Bad Request", resp, (size_t)rn);
+                } else {
+                    char resp[768];
+                    int rn = snprintf(resp, sizeof(resp),
+                                      "{\"ok\":true,\"model_id\":\"%s\",\"model\":\"%s\",\"quant\":\"%s\","
+                                      "\"backend\":\"%s\",\"implicit_think\":%s,\"ctx\":%u,\"load_ms\":%.1f,"
+                                      "\"gpu_mb\":%.2f,\"device\":\"%s\"}",
+                                      info.model_id ? info.model_id : model_id,
+                                      info.model_name ? info.model_name : model_id,
+                                      info.quant ? info.quant : "",
+                                      info.backend_mode ? info.backend_mode : "gpu",
+                                      info.implicit_think ? "true" : "false",
+                                      info.max_seq_len, load_ms,
+                                      (double)info.gpu_mem_bytes / (1024.0 * 1024.0),
+                                      info.device_name ? info.device_name : "Vulkan");
+                    send_json_resp(cfd, 200, "OK", resp, (size_t)rn);
+                }
+            }
+        }
+    } else if (strcmp(method, "GET") == 0 && strcmp(path, "/api/chats") == 0) {
+        pthread_mutex_lock(&g_chats_lock);
+        bool ok = serve_static_file(cfd, ".mali_chats.json", "application/json; charset=utf-8");
+        pthread_mutex_unlock(&g_chats_lock);
+        if (!ok) {
+            const char *empty = "{\"conversations\":[]}";
+            send_json_resp(cfd, 200, "OK", empty, strlen(empty));
+        }
+    } else if (strcmp(method, "PUT") == 0 && strcmp(path, "/api/chats") == 0) {
+        const char *body = req + hdr_bytes;
+        size_t blen = (len > hdr_bytes) ? (len - hdr_bytes) : 0;
+        if (content_length > 0 && content_length < blen) blen = content_length;
+        const char *trimmed = skip_ws(body);
+        if (blen == 0 || *trimmed != '{') {
+            send_json_resp(cfd, 400, "Bad Request", "{\"error\":\"expected JSON object\"}", 32);
+        } else {
+            pthread_mutex_lock(&g_chats_lock);
+            FILE *f = fopen(".mali_chats.json.tmp", "wb");
+            bool wrote = false;
+            if (f) {
+                wrote = (fwrite(body, 1, blen, f) == blen);
+                fclose(f);
+                if (wrote) rename(".mali_chats.json.tmp", ".mali_chats.json");
+                else remove(".mali_chats.json.tmp");
+            }
+            pthread_mutex_unlock(&g_chats_lock);
+            if (wrote) send_json_resp(cfd, 200, "OK", "{\"saved\":true}", 14);
+            else send_json_resp(cfd, 500, "Internal Server Error", "{\"error\":\"failed to save\"}", 26);
+        }
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/reset") == 0) {
         if (engine->reset_cache) {
             pthread_mutex_lock(&g_infer_lock);
             engine->reset_cache(engine->impl);
             pthread_mutex_unlock(&g_infer_lock);
         }
-        const char *ok =
-            "HTTP/1.1 200 OK\r\n"
-            "Content-Type: application/json\r\n"
-            "Access-Control-Allow-Origin: *\r\n"
-            "Content-Length: 15\r\n"
-            "Connection: close\r\n\r\n"
-            "{\"reset\":true}\n";
-        send_all(cfd, ok, strlen(ok));
+        send_json_resp(cfd, 200, "OK", "{\"reset\":true}\n", 15);
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/chat") == 0) {
         const char *body = req + hdr_bytes;
         OwnedMsg *omsgs = NULL;
         GenParams gp;
-        size_t n_msgs = parse_chat_request(body, &omsgs, &gp);
+        ChatMetaReq meta;
+        size_t n_msgs = parse_chat_request(body, &omsgs, &gp, &meta);
 
         if (n_msgs == 0) {
-            const char *bad =
-                "HTTP/1.1 400 Bad Request\r\n"
-                "Content-Type: application/json\r\n"
-                "Connection: close\r\n\r\n"
-                "{\"error\":\"missing messages or prompt\"}";
-            send_all(cfd, bad, strlen(bad));
+            send_json_resp(cfd, 400, "Bad Request", "{\"error\":\"missing messages or prompt\"}", 38);
         } else {
             const char *sse_hdr =
                 "HTTP/1.1 200 OK\r\n"
@@ -640,21 +815,122 @@ static void handle_client(const ServerEngine *engine, int cfd) {
 
                 SseClient client = { .fd = cfd, .broken = false };
                 GenStats stats = {0};
+                EngineInfo info;
+                bool switch_ok = true;
 
                 pthread_mutex_lock(&g_infer_lock);
-                engine->generate_chat(engine->impl, cmsgs, n_msgs, &gp,
-                                      sse_on_prefill, sse_on_token, &client, &stats);
+                pthread_mutex_lock(&g_meta_lock);
+                g_snap.busy = true;
+                pthread_mutex_unlock(&g_meta_lock);
+
+                query_info(engine, &info);
+
+                /* Transparent dynamic model switch if conversation specifies a different model */
+                if (engine->select_model && meta.has_model) {
+                    bool need_cpu = meta.has_backend ? (strcmp(meta.backend, "cpu") == 0)
+                                                     : (info.backend_mode && strcmp(info.backend_mode, "cpu") == 0);
+                    uint32_t want_ctx = meta.has_ctx ? meta.ctx_len : info.max_seq_len;
+                    bool diff_model = (!info.model_id || strcmp(info.model_id, meta.model_id) != 0);
+                    bool diff_back  = meta.has_backend && (!info.backend_mode || strcmp(info.backend_mode, meta.backend) != 0);
+                    bool diff_ctx   = meta.has_ctx && (meta.ctx_len != info.max_seq_len);
+
+                    if (diff_model || diff_back || diff_ctx) {
+                        pthread_mutex_lock(&g_meta_lock);
+                        snprintf(g_snap.loading_model, sizeof(g_snap.loading_model), "%s", meta.model_id);
+                        pthread_mutex_unlock(&g_meta_lock);
+
+                        char st_ev[320];
+                        int sn = snprintf(st_ev, sizeof(st_ev),
+                                          "event: status\ndata: {\"phase\":\"loading_model\",\"model\":\"%s\"}\n\n",
+                                          meta.model_id);
+                        send_all(cfd, st_ev, (size_t)sn);
+
+                        double load_ms = 0.0;
+                        char err_msg[256] = {0};
+                        int src = engine->select_model(engine->impl, meta.model_id, want_ctx, need_cpu,
+                                                       &load_ms, err_msg, sizeof(err_msg));
+                        refresh_meta_snapshot(engine);
+                        pthread_mutex_lock(&g_meta_lock);
+                        g_snap.loading_model[0] = '\0';
+                        pthread_mutex_unlock(&g_meta_lock);
+
+                        if (src != 0) {
+                            char eesc[512], err_ev[640];
+                            json_escape(err_msg, strlen(err_msg), eesc, sizeof(eesc));
+                            int en = snprintf(err_ev, sizeof(err_ev),
+                                              "event: error\ndata: {\"error\":\"%s\"}\n\n", eesc);
+                            send_all(cfd, err_ev, (size_t)en);
+                            switch_ok = false;
+                        } else {
+                            query_info(engine, &info);
+                            sn = snprintf(st_ev, sizeof(st_ev),
+                                          "event: status\ndata: {\"phase\":\"model_ready\",\"model\":\"%s\","
+                                          "\"model_name\":\"%s\",\"load_ms\":%.1f,\"gpu_mb\":%.2f}\n\n",
+                                          info.model_id ? info.model_id : "",
+                                          info.model_name ? info.model_name : "",
+                                          load_ms, (double)info.gpu_mem_bytes / (1024.0 * 1024.0));
+                            send_all(cfd, st_ev, (size_t)sn);
+                        }
+                    }
+                }
+
+                if (switch_ok) {
+                    /* Sensible per-model sampling defaults if client omitted them */
+                    if (info.implicit_think) {
+                        if (!meta.user_set_temp) gp.temperature = 1.0f;
+                        if (!meta.user_set_topk) gp.top_k = 0u;
+                    }
+                    if (gp.max_tokens > info.max_seq_len) gp.max_tokens = info.max_seq_len;
+
+                    char meta_ev[512];
+                    int mn = snprintf(meta_ev, sizeof(meta_ev),
+                                      "event: meta\ndata: {\"model_id\":\"%s\",\"model\":\"%s\",\"quant\":\"%s\","
+                                      "\"backend\":\"%s\",\"implicit_think\":%s,\"think\":%s,\"ctx\":%u,\"gpu_mb\":%.2f}\n\n",
+                                      info.model_id ? info.model_id : "",
+                                      info.model_name ? info.model_name : "",
+                                      info.quant ? info.quant : "",
+                                      info.backend_mode ? info.backend_mode : "gpu",
+                                      info.implicit_think ? "true" : "false",
+                                      gp.enable_thinking ? "true" : "false",
+                                      info.max_seq_len,
+                                      (double)info.gpu_mem_bytes / (1024.0 * 1024.0));
+                    if (send_all(cfd, meta_ev, (size_t)mn) != 0) client.broken = true;
+
+                    if (!client.broken) {
+                        engine->generate_chat(engine->impl, cmsgs, n_msgs, &gp,
+                                              sse_on_prefill, sse_on_token, &client, &stats);
+                    }
+                    query_info(engine, &info);
+                    if (info.is_moe && engine->get_moe_stats) {
+                        double h = 0.0, cm = 0.0;
+                        engine->get_moe_stats(engine->impl, &h, &cm);
+                        pthread_mutex_lock(&g_meta_lock);
+                        g_snap.moe_hit_rate = h;
+                        g_snap.moe_cache_mb = cm;
+                        pthread_mutex_unlock(&g_meta_lock);
+                    }
+                }
+
+                pthread_mutex_lock(&g_meta_lock);
+                g_snap.busy = false;
+                pthread_mutex_unlock(&g_meta_lock);
                 pthread_mutex_unlock(&g_infer_lock);
 
                 sse_flush_utf8(&client);
 
-                if (!client.broken) {
-                    char done_ev[256];
+                if (switch_ok && !client.broken) {
+                    char done_ev[512];
                     int dn = snprintf(done_ev, sizeof(done_ev),
-                                      "event: done\ndata: {\"prompt_tokens\":%u,\"gen_tokens\":%u,"
-                                      "\"prefill_tok_s\":%.2f,\"decode_tok_s\":%.2f}\n\n",
-                                      stats.prompt_tokens, stats.gen_tokens,
-                                      stats.prefill_tok_s, stats.decode_tok_s);
+                                      "event: done\ndata: {\"model_id\":\"%s\",\"model\":\"%s\","
+                                      "\"prompt_tokens\":%u,\"kv_reused\":%u,\"gen_tokens\":%u,"
+                                      "\"prefill_ms\":%.2f,\"decode_ms\":%.2f,"
+                                      "\"prefill_tok_s\":%.2f,\"decode_tok_s\":%.2f,\"gpu_mb\":%.2f}\n\n",
+                                      info.model_id ? info.model_id : "",
+                                      info.model_name ? info.model_name : "",
+                                      stats.prompt_tokens, stats.kv_reused_tokens, stats.gen_tokens,
+                                      stats.prefill_ms, stats.decode_ms,
+                                      stats.prefill_tok_s, stats.decode_tok_s,
+                                      (double)info.gpu_mem_bytes / (1024.0 * 1024.0));
                     send_all(cfd, done_ev, (size_t)dn);
                 }
                 free(cmsgs);
@@ -666,14 +942,23 @@ static void handle_client(const ServerEngine *engine, int cfd) {
             free(omsgs);
         }
     } else {
-        const char *nf =
-            "HTTP/1.1 404 Not Found\r\n"
-            "Content-Type: text/plain\r\n"
-            "Connection: close\r\n\r\nNot Found\n";
-        send_all(cfd, nf, strlen(nf));
+        send_json_resp(cfd, 404, "Not Found", "{\"error\":\"Not Found\"}", 21);
     }
 
     free(req);
+}
+
+typedef struct {
+    const ServerEngine *engine;
+    int                 cfd;
+} ClientArg;
+
+static void *client_thread(void *arg) {
+    ClientArg *ca = (ClientArg *)arg;
+    handle_client(ca->engine, ca->cfd);
+    close(ca->cfd);
+    free(ca);
+    return NULL;
 }
 
 int server_run(const ServerEngine *engine, const char *host, uint16_t port) {
@@ -685,11 +970,12 @@ int server_run(const ServerEngine *engine, const char *host, uint16_t port) {
     sigaction(SIGTERM, &sa, NULL);
     g_stop_server = 0;
 
+    detect_web_root();
+    memset(&g_snap, 0, sizeof(g_snap));
+    refresh_meta_snapshot(engine);
+
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sfd < 0) {
-        perror("[server] socket");
-        return -1;
-    }
+    if (sfd < 0) { perror("[server] socket"); return -1; }
 
     int opt = 1;
     setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
@@ -709,7 +995,7 @@ int server_run(const ServerEngine *engine, const char *host, uint16_t port) {
         close(sfd);
         return -1;
     }
-    if (listen(sfd, 16) != 0) {
+    if (listen(sfd, 32) != 0) {
         perror("[server] listen");
         close(sfd);
         return -1;
@@ -726,11 +1012,28 @@ int server_run(const ServerEngine *engine, const char *host, uint16_t port) {
             perror("[server] accept");
             break;
         }
-        handle_client(engine, cfd);
-        close(cfd);
+        ClientArg *ca = (ClientArg *)malloc(sizeof(ClientArg));
+        if (!ca) { close(cfd); continue; }
+        ca->engine = engine;
+        ca->cfd    = cfd;
+        pthread_t th;
+        if (pthread_create(&th, NULL, client_thread, ca) == 0) {
+            pthread_detach(th);
+        } else {
+            handle_client(engine, cfd);
+            close(cfd);
+            free(ca);
+        }
     }
 
     fprintf(stderr, "\n[server] shutting down cleanly...\n");
     close(sfd);
+    /* Wait briefly for any active inference lock to finish cleanly */
+    pthread_mutex_lock(&g_infer_lock);
+    pthread_mutex_unlock(&g_infer_lock);
+    pthread_mutex_lock(&g_meta_lock);
+    free(g_snap_models_json);
+    g_snap_models_json = NULL;
+    pthread_mutex_unlock(&g_meta_lock);
     return 0;
 }

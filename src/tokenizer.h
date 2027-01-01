@@ -24,10 +24,19 @@ typedef struct {
     uint32_t merged_id;
 } TokMergeEntry;
 
+#define TOK_PRETOK_QWEN     0u
+#define TOK_PRETOK_MINICPM5 1u
+
+#define TOK_CHAT_QWEN       0u
+#define TOK_CHAT_MINICPM5   1u
+
 typedef struct {
     uint32_t vocab_size;
     uint32_t num_merges;
     uint32_t num_special;
+
+    uint32_t pretok_mode;     /* TOK_PRETOK_QWEN (0) or TOK_PRETOK_MINICPM5 (1) */
+    uint32_t chat_mode;       /* TOK_CHAT_QWEN (0) or TOK_CHAT_MINICPM5 (1) */
 
     uint32_t bos_id;
     uint32_t eos_id;
@@ -59,7 +68,7 @@ typedef struct {
 int  tok_load(Tokenizer *tok, const char *path);
 void tok_free(Tokenizer *tok);
 
-/* Encode UTF-8 string into token IDs (matches Qwen3 special tokens + byte-level BPE).
+/* Encode UTF-8 string into token IDs (matches special tokens + byte-level BPE).
  * Returns number of tokens written, or -1 on error. */
 int  tok_encode(const Tokenizer *tok, const char *text, size_t text_len,
                 uint32_t *out_ids, size_t max_ids);
@@ -70,12 +79,15 @@ const char *tok_decode_piece(const Tokenizer *tok, uint32_t id, size_t *out_len)
 /* Look up a special token by exact string (e.g. "<|im_start|>"). */
 uint32_t tok_find_special(const Tokenizer *tok, const char *str);
 
-/* Returns true if token ID terminates generation (eos / <|im_end|> / <|endoftext|>). */
+/* Returns true if token ID terminates generation (eos / <|im_end|> / <|endoftext|> / </s>). */
 bool tok_is_stop(const Tokenizer *tok, uint32_t id);
 
-/* Format messages using Qwen3 ChatML template into a newly heap-allocated string.
- * Caller must free() the returned string. */
+/* Format messages using Qwen3 ChatML template (backwards-compatible helper). */
 char *tok_format_chat(const ChatMessage *msgs, size_t num_msgs,
                       bool enable_thinking, size_t *out_len);
+
+/* Format messages using the loaded tokenizer's exact chat_mode (Qwen3 or MiniCPM5). */
+char *tok_format_chat_ex(const Tokenizer *tok, const ChatMessage *msgs, size_t num_msgs,
+                         bool enable_thinking, size_t *out_len);
 
 #endif /* MALI_TOKENIZER_H */

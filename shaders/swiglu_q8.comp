@@ -1,0 +1,70 @@
+#version 450
+
+// Fused Batched SwiGLU + Block-Major Even/Odd Q8_0 Quantizer for SDOT Prefill (T=2..64).
+// Eliminates writing/re-reading T * ffn_dim FP32 activations (63 MB per T=64 chunk across 42 layers)
+// and removes 42 dispatches + 42 full-GPU VkMemoryBarriers per prefill batch!
+// 1 thread per (token, 32-element block):
+//   Dispatch: gx = (num_blocks + 15) / 16, gy = T, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint num_blocks;
+    uint T;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer GateBuf    { vec4  gate[]; };    // [T, num_blocks * 8]
+layout(std430, binding = 1) readonly  buffer UpBuf      { vec4  up[]; };      // [T, num_blocks * 8]
+layout(std430, binding = 2) writeonly buffer OutQ8Buf   { uvec4 xq8[]; };     // [num_blocks, T, 2]
+layout(std430, binding = 3) writeonly buffer OutScBuf   { float xscales[]; }; // [num_blocks, T]
+
+vec4 swiglu4(vec4 g, vec4 u) {
+    return (g / (vec4(1.0) + exp(-g))) * u;
+}
+
+uint pack4_s8(float a, float b, float c, float d, float inv_s) {
+    uint b0 = uint(clamp(int(round(a * inv_s)), -127, 127)) & 0xFFu;
+    uint b1 = uint(clamp(int(round(b * inv_s)), -127, 127)) & 0xFFu;
+    uint b2 = uint(clamp(int(round(c * inv_s)), -127, 127)) & 0xFFu;
+    uint b3 = uint(clamp(int(round(d * inv_s)), -127, 127)) & 0xFFu;
+    return b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+}
+
+void main() {
+    uint b = gl_GlobalInvocationID.x;
+    uint t = gl_WorkGroupID.y;
+    if (b >= pc.num_blocks || t >= pc.T) return;
+
+    uint xb = (t * pc.num_blocks + b) * 8u;
+    vec4 v0 = swiglu4(gate[xb + 0u], up[xb + 0u]);
+    vec4 v1 = swiglu4(gate[xb + 1u], up[xb + 1u]);
+    vec4 v2 = swiglu4(gate[xb + 2u], up[xb + 2u]);
+    vec4 v3 = swiglu4(gate[xb + 3u], up[xb + 3u]);
+    vec4 v4 = swiglu4(gate[xb + 4u], up[xb + 4u]);
+    vec4 v5 = swiglu4(gate[xb + 5u], up[xb + 5u]);
+    vec4 v6 = swiglu4(gate[xb + 6u], up[xb + 6u]);
+    vec4 v7 = swiglu4(gate[xb + 7u], up[xb + 7u]);
+
+    vec4 mx = max(max(max(abs(v0), abs(v1)), max(abs(v2), abs(v3))),
+                  max(max(abs(v4), abs(v5)), max(abs(v6), abs(v7))));
+    float bmax = max(max(mx.x, mx.y), max(mx.z, mx.w));
+    float scale = bmax * (1.0 / 127.0);
+    float inv_s = (bmax > 0.0) ? (127.0 / bmax) : 0.0;
+
+    uvec4 qa = uvec4(
+        pack4_s8(v0.x, v0.z, v1.x, v1.z, inv_s),
+        pack4_s8(v0.y, v0.w, v1.y, v1.w, inv_s),
+        pack4_s8(v2.x, v2.z, v3.x, v3.z, inv_s),
+        pack4_s8(v2.y, v2.w, v3.y, v3.w, inv_s)
+    );
+    uvec4 qb = uvec4(
+        pack4_s8(v4.x, v4.z, v5.x, v5.z, inv_s),
+        pack4_s8(v4.y, v4.w, v5.y, v5.w, inv_s),
+        pack4_s8(v6.x, v6.z, v7.x, v7.z, inv_s),
+        pack4_s8(v6.y, v6.w, v7.y, v7.w, inv_s)
+    );
+
+    uint dst = b * pc.T + t;
+    xq8[dst * 2u + 0u] = qa;
+    xq8[dst * 2u + 1u] = qb;
+    xscales[dst]       = scale;
+}

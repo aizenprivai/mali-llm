@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark" data-font="sans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#000000" id="metaThemeColor">
+  <title>mali-llm</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231B1B1A'/%3E%3Cpath d='M16 5v22M5 16h22M8.2 8.2l15.6 15.6M23.8 8.2L8.2 23.8' stroke='%23D97757' stroke-width='2.3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app" class="app-shell is-empty" data-view="chat">
+    <!-- Mobile backdrop scrim for sidebar drawer -->
+    <div id="sidebarScrim" class="scrim" hidden aria-hidden="true"></div>
+
+    <!-- ==================== Left Drawer / Desktop Sidebar ==================== -->
+    <aside id="sidebar" class="sidebar" aria-label="Historique des conversations">
+      <div class="sidebar-header">
+        <button id="brandNewBtn" class="brand-btn" type="button" title="Nouvelle discussion">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M12 3.5v17M3.5 12h17M6 6l12 12M18 6L6 18"/>
+            </svg>
+          </span>
+          <span class="brand-title">mali-llm</span>
+        </button>
+        <button id="sidebarCollapseBtn" class="icon-btn" type="button" title="Fermer le panneau (Ctrl+B)" aria-label="Fermer le panneau">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+            <path d="M9 4v16"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="newChatBtn" class="nav-action nav-action-primary" type="button" title="Nouvelle discussion (Ctrl+K)">
+          <span class="nav-plus-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+          </span>
+          <span class="nav-label">Nouvelle discussion</span>
+          <kbd class="nav-kbd">⌘K</kbd>
+        </button>
+
+        <button id="railSearchBtn" class="nav-action rail-only-btn" type="button" title="Rechercher" aria-label="Rechercher">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="M20 20l-3.5-3.5"/>
+          </svg>
+          <span class="nav-label">Rechercher</span>
+        </button>
+
+        <button id="sidebarModelsBtn" class="nav-action" type="button" title="Modèles locaux (Ctrl+M)">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="5" y="5" width="14" height="14" rx="2.5"/>
+            <rect x="9" y="9" width="6" height="6" rx="1"/>
+            <path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>
+          </svg>
+          <span class="nav-label">Modèles locaux</span>
+          <span id="sidebarModelCount" class="nav-count">—</span>
+        </button>
+
+        <div class="sidebar-search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="M20 20l-3.5-3.5"/>
+          </svg>
+          <input id="chatSearchInput" class="sidebar-search" type="search" placeholder="Rechercher…" autocomplete="off" spellcheck="false" aria-label="Rechercher dans les conversations">
+          <button id="chatSearchClear" class="search-clear" type="button" hidden aria-label="Effacer la recherche">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="chatListScroll" class="sidebar-chats" role="list">
+        <!-- Chronological recent conversations populated by app.js -->
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="hwStatusBtn" class="hw-strip" type="button" title="Moteur local &amp; mémoire GPU">
+          <span id="hwDot" class="status-dot"></span>
+          <span class="hw-info">
+            <span id="hwDeviceLabel" class="hw-device">Mali-G720 MC7</span>
+            <span id="hwMemLabel" class="hw-mem">Connexion…</span>
+          </span>
+        </button>
+
+        <div class="sidebar-footer-actions">
+          <button id="themeToggleBtn" class="icon-btn" type="button" title="Changer de thème" aria-label="Changer de thème">
+            <svg id="themeIconSun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <svg id="themeIconMoon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" hidden>
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
+          <button id="sidebarSettingsBtn" class="icon-btn" type="button" title="Paramètres" aria-label="Paramètres">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== Main Mobile/Desktop Stage ==================== -->
+    <main class="main-stage">
+      <!-- Claude Mobile Top App Bar (Black frame + circular controls) -->
+      <header id="topbar" class="topbar">
+        <div class="topbar-left">
+          <button id="sidebarOpenBtn" class="circle-btn topbar-hamburger" type="button" title="Menu latéral (Ctrl+B)" aria-label="Ouvrir le menu">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M4.5 7.5h15M4.5 12h15M4.5 16.5h10.5"/>
+            </svg>
+          </button>
+        </div>
+
+        <button id="chatTitleBtn" class="topbar-title-btn" type="button" title="Options de la discussion">
+          <span id="chatTitleText" class="topbar-title-text">mali-llm</span>
+        </button>
+
+        <div class="topbar-right">
+          <button id="topbarNewBtn" class="circle-btn" type="button" title="Nouvelle discussion (Ctrl+K)" aria-label="Nouvelle discussion">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20h9"/>
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+            </svg>
+          </button>
+          <button id="topbarMenuBtn" class="circle-btn" type="button" title="Plus d'options" aria-label="Plus d'options">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+              <circle cx="12" cy="5.5" r="1.6"/>
+              <circle cx="12" cy="12" r="1.6"/>
+              <circle cx="12" cy="18.5" r="1.6"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Anthracite Elevated Workspace Surface -->
+      <div class="workspace-surface">
+        <!-- ========== VIEW 1: CONVERSATION ========== -->
+        <div id="viewChat" class="view-pane is-active">
+          <!-- Scrollable Conversation Feed -->
+          <section id="threadScroll" class="thread-scroll" aria-live="polite">
+            <!-- Active Project Banner (only when chat belongs to a Project) -->
+            <div id="activeProjectBar" class="active-project-bar" hidden>
+              <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span id="activeProjectName">Projet</span>
+              <button id="clearActiveProjectBtn" class="project-bar-clear" type="button" aria-label="Quitter le projet">×</button>
+            </div>
+
+            <!-- Empty-state Greeting (hidden once conversation has messages) -->
+            <div id="emptyHero" class="empty-hero">
+              <div class="hero-spark" aria-hidden="true">
+                <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                  <path d="M16 4v24M4 16h24M7.5 7.5l17 17M24.5 7.5l-17 17"/>
+                </svg>
+              </div>
+              <h1 id="heroGreeting" class="hero-title">Comment puis-je vous aider ?</h1>
+
+              <div id="starterChips" class="starter-chips">
+                <button class="starter-chip" type="button" data-prompt="Écris une fonction C11 propre qui implémente un anneau circulaire (ring buffer) thread-safe avec un exemple d'utilisation.">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                  <span>Écrire du code</span>
+                </button>
+                <button class="starter-chip" type="button" data-prompt="Explique clairement comment fonctionne l'attention GQA (Grouped-Query Attention) et pourquoi elle réduit la mémoire du KV cache sur GPU mobile.">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                  <span>Expliquer</span>
+                </button>
+                <button class="starter-chip" type="button" data-prompt="Compare Q4_0, Q4_0+Q8_head et Q8_0 pour l'inférence LLM locale dans un tableau clair.">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-6"/></svg>
+                  <span>Comparer</span>
+                </button>
+                <button class="starter-chip" type="button" data-prompt="Aide-moi à rédiger un résumé technique clair et structuré en français.">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                  <span>Rédiger</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Messages List (Right-aligned deep-blue user bubbles + Left-aligned borderless assistant) -->
+            <div id="messagesList" class="messages-list" hidden></div>
+          </section>
+
+          <!-- ==================== Claude Mobile Rounded Composer Dock ==================== -->
+          <div id="composerRegion" class="composer-region">
+            <button id="scrollBottomBtn" class="scroll-bottom-btn" type="button" hidden aria-label="Descendre en bas">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 5v14M5 12l7 7 7-7"/>
+              </svg>
+            </button>
+
+            <div class="composer-container">
+              <!-- Live model loading banner -->
+              <div id="composerBanner" class="composer-banner" hidden>
+                <span class="banner-spinner" aria-hidden="true"></span>
+                <span id="composerBannerText">Chargement du modèle…</span>
+              </div>
+
+              <!-- Attached local text/code files chips -->
+              <div id="attachmentsRow" class="attachments-row" hidden></div>
+
+              <!-- Rounded pill composer card -->
+              <div id="composerCard" class="composer-card">
+                <textarea
+                  id="promptInput"
+                  class="composer-textarea"
+                  rows="1"
+                  placeholder="Demander à mali-llm…"
+                  aria-label="Message"
+                ></textarea>
+
+                <div class="composer-toolbar">
+                  <div class="composer-left-tools">
+                    <!-- Circular + button (local attach, thinking toggle, model picker, settings) -->
+                    <button id="composerPlusBtn" class="composer-circle-btn" type="button" title="Ajouter un fichier ou options" aria-haspopup="menu" aria-expanded="false" aria-label="Plus d'actions">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                        <path d="M12 5v14M5 12h14"/>
+                      </svg>
+                    </button>
+
+                    <!-- Compact Extended Thinking toggle -->
+                    <button id="thinkToggleBtn" class="composer-think-btn is-active" type="button" title="Réflexion étendue (&lt;think&gt;)" aria-pressed="true" aria-label="Réflexion étendue">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="8.5"/>
+                        <path d="M12 7.5v4.5l2.8 1.8"/>
+                      </svg>
+                    </button>
+
+                    <!-- Naturally integrated Local Model Picker pill -->
+                    <button id="modelPickerBtn" class="model-picker-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" title="Changer de modèle local (Ctrl+M)">
+                      <span id="pickerStatusDot" class="picker-status-dot" hidden></span>
+                      <span id="pickerModelName" class="picker-model-name">MiniCPM5-2B Q4_0</span>
+                      <span id="pickerBackendBadge" class="picker-backend-badge" hidden>CPU</span>
+                      <svg class="picker-chevron" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M6 9l6 6 6-6"/>
+                      </svg>
+                    </button>
+                  </div>
+
+                  <div class="composer-right-tools">
+                    <!-- Real Web Speech Dictation Microphone -->
+                    <button id="micBtn" class="composer-circle-btn" type="button" title="Dictée vocale" aria-label="Dictée vocale">
+                      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="9" y="3" width="6" height="11" rx="3"/>
+                        <path d="M5.5 11a6.5 6.5 0 0 0 13 0"/>
+                        <path d="M12 17.5V21M9 21h6"/>
+                      </svg>
+                    </button>
+
+                    <!-- Real Voice Conversation Mode button (visible when empty & idle) -->
+                    <button id="voiceModeBtn" class="voice-mode-btn" type="button" title="Mode vocal" aria-label="Mode vocal">
+                      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+                        <path d="M5 10v4M9.5 6.5v11M14.5 4.5v15M19 9v6"/>
+                      </svg>
+                    </button>
+
+                    <!-- Terracotta Send / Stop circle (replaces Voice Mode when typing or streaming) -->
+                    <button id="sendBtn" class="send-btn" type="button" hidden aria-label="Envoyer le message" title="Envoyer">
+                      <svg id="sendIconArrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/>
+                      </svg>
+                      <svg id="sendIconStop" viewBox="0 0 24 24" width="12" height="12" fill="currentColor" hidden>
+                        <rect x="5" y="5" width="14" height="14" rx="2.5"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <input id="fileAttachInput" type="file" multiple accept=".txt,.md,.c,.h,.cpp,.hpp,.py,.js,.mjs,.ts,.tsx,.jsx,.json,.css,.html,.sh,.comp,.glsl,.sql,.yaml,.yml,.toml,.xml,.csv,.log" hidden>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========== VIEW 2: PROJETS ========== -->
+        <section id="viewProjects" class="view-pane subview-scroll" hidden>
+          <div class="subview-container">
+            <div class="subview-header">
+              <div>
+                <h2 class="subview-title">Projets</h2>
+                <p class="subview-desc">Espaces dédiés avec instructions système et modèle local associés</p>
+              </div>
+              <button id="newProjectBtn" class="btn-primary" type="button">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                <span>Nouveau</span>
+              </button>
+            </div>
+            <div id="projectsGrid" class="cards-grid"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW 3: CODE ========== -->
+        <section id="viewCode" class="view-pane subview-scroll" hidden>
+          <div class="subview-container">
+            <div class="subview-header">
+              <div>
+                <h2 class="subview-title">Code</h2>
+                <p class="subview-desc">Extraits et diffs générés par vos modèles locaux</p>
+              </div>
+              <button id="newCodeChatBtn" class="btn-primary" type="button">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                <span>Session Code</span>
+              </button>
+            </div>
+            <div class="subview-filter-bar">
+              <input id="codeSearchInput" class="subview-search" type="search" placeholder="Filtrer par langage ou contenu…" autocomplete="off">
+              <div id="codeLangPills" class="filter-pills"></div>
+            </div>
+            <div id="codeSnippetsList" class="snippets-stack"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW 4: ARTÉFACTS ========== -->
+        <section id="viewArtifacts" class="view-pane subview-scroll" hidden>
+          <div class="subview-container">
+            <div class="subview-header">
+              <div>
+                <h2 class="subview-title">Artéfacts</h2>
+                <p class="subview-desc">Documents, tableaux et blocs structurés issus de vos discussions</p>
+              </div>
+            </div>
+            <div id="artifactsGrid" class="cards-grid"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== Claude Mobile Bottom Navigation Bar ==================== -->
+      <nav id="bottomNav" class="bottom-nav" aria-label="Navigation principale">
+        <button type="button" class="bnav-item is-active" data-nav="chat" aria-current="page">
+          <span class="bnav-icon-wrap">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+            </svg>
+          </span>
+          <span class="bnav-label">Conversation</span>
+        </button>
+
+        <button type="button" class="bnav-item" data-nav="projects">
+          <span class="bnav-icon-wrap">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+          </span>
+          <span class="bnav-label">Projets</span>
+        </button>
+
+        <button type="button" class="bnav-item" data-nav="code">
+          <span class="bnav-icon-wrap">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 18 22 12 16 6"/>
+              <polyline points="8 6 2 12 8 18"/>
+            </svg>
+          </span>
+          <span class="bnav-label">Code</span>
+        </button>
+
+        <button type="button" class="bnav-item" data-nav="artifacts">
+          <span class="bnav-icon-wrap">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+              <polyline points="2 17 12 22 22 17"/>
+              <polyline points="2 12 12 17 22 12"/>
+            </svg>
+          </span>
+          <span class="bnav-label">Artéfacts</span>
+        </button>
+      </nav>
+    </main>
+  </div>
+
+  <!-- ==================== Composer '+' Sheet / Menu ==================== -->
+  <div id="plusMenuBackdrop" class="popover-backdrop" hidden></div>
+  <div id="plusMenuSheet" class="action-sheet" role="menu" aria-label="Actions du composer" hidden>
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <button type="button" class="sheet-item" data-plus="attach" role="menuitem">
+      <span class="sheet-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></span>
+      <span class="sheet-text">
+        <span class="sheet-title">Joindre un fichier texte ou code</span>
+        <span class="sheet-sub">Injecte le contenu local dans le prompt</span>
+      </span>
+    </button>
+    <button type="button" class="sheet-item" data-plus="think" role="menuitem">
+      <span class="sheet-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+      <span class="sheet-text">
+        <span class="sheet-title">Réflexion étendue (&lt;think&gt;)</span>
+        <span id="plusThinkState" class="sheet-sub">Activée</span>
+      </span>
+    </button>
+    <button type="button" class="sheet-item" data-plus="models" role="menuitem">
+      <span class="sheet-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg></span>
+      <span class="sheet-text">
+        <span class="sheet-title">Changer de modèle local</span>
+        <span id="plusModelSub" class="sheet-sub">MiniCPM5-2B Q4_0</span>
+      </span>
+    </button>
+    <button type="button" class="sheet-item" data-plus="settings" role="menuitem">
+      <span class="sheet-icon"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span>
+      <span class="sheet-text">
+        <span class="sheet-title">Paramètres de génération</span>
+        <span class="sheet-sub">Température, top-p, contexte, instructions système</span>
+      </span>
+    </button>
+  </div>
+
+  <!-- ==================== Model Picker Popover / Mobile Sheet ==================== -->
+  <div id="modelPickerBackdrop" class="popover-backdrop" hidden></div>
+  <div id="modelPickerPopover" class="model-popover" role="dialog" aria-label="Sélecteur de modèles locaux" hidden>
+    <div class="sheet-handle" aria-hidden="true"></div>
+
+    <div class="model-popover-search">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"/>
+        <path d="M20 20l-3.5-3.5"/>
+      </svg>
+      <input id="modelSearchInput" type="search" placeholder="Rechercher un modèle local…" autocomplete="off" spellcheck="false" aria-label="Rechercher un modèle">
+    </div>
+
+    <div id="modelPickerList" class="model-popover-list" role="listbox"></div>
+
+    <div class="model-popover-footer">
+      <div class="model-popover-footer-left">
+        <div class="seg-control seg-compact" id="pickerBackendSeg" role="radiogroup" aria-label="Backend de calcul">
+          <button type="button" class="seg-btn is-active" data-backend="gpu">GPU</button>
+          <button type="button" class="seg-btn" data-backend="cpu">CPU</button>
+        </div>
+        <select id="pickerCtxSelect" class="picker-ctx-select" aria-label="Longueur de contexte">
+          <option value="2048">2K ctx</option>
+          <option value="4096">4K ctx</option>
+          <option value="8192">8K ctx</option>
+          <option value="16384">16K ctx</option>
+        </select>
+      </div>
+      <span id="pickerGpuStat" class="picker-gpu-stat">0.00 Go</span>
+    </div>
+  </div>
+
+  <!-- ==================== Topbar / Conversation Context Menu ==================== -->
+  <div id="contextMenu" class="context-menu" role="menu" hidden>
+    <button type="button" class="ctx-item" data-action="models" role="menuitem">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+      <span>Modèle local</span>
+    </button>
+    <button type="button" class="ctx-item" data-action="rename" role="menuitem">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+      <span>Renommer</span>
+    </button>
+    <button type="button" class="ctx-item" data-action="duplicate" role="menuitem">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      <span>Dupliquer</span>
+    </button>
+    <button type="button" class="ctx-item" data-action="export" role="menuitem">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>Exporter (.md)</span>
+    </button>
+    <button type="button" class="ctx-item" data-action="settings" role="menuitem">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+      <span>Paramètres</span>
+    </button>
+    <div class="ctx-sep" id="ctxDangerSep"></div>
+    <button type="button" class="ctx-item is-danger" data-action="delete" id="ctxDeleteItem" role="menuitem">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+      <span>Supprimer</span>
+    </button>
+  </div>
+
+  <!-- ==================== Real Hands-Free Voice Mode Overlay ==================== -->
+  <div id="voiceOverlay" class="voice-overlay" role="dialog" aria-modal="true" aria-label="Mode vocal" hidden>
+    <div class="voice-top">
+      <span id="voiceModelPill" class="voice-model-pill">MiniCPM5-2B Q4_0</span>
+      <button id="voiceCloseBtn" class="circle-btn" type="button" aria-label="Fermer le mode vocal">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="voice-center">
+      <div id="voiceOrb" class="voice-orb">
+        <span class="voice-ring voice-ring-1"></span>
+        <span class="voice-ring voice-ring-2"></span>
+        <span class="voice-core">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M5 10v4M9.5 6.5v11M14.5 4.5v15M19 9v6"/>
+          </svg>
+        </span>
+      </div>
+      <div id="voiceStatusLabel" class="voice-status">Appuyez pour parler</div>
+      <div id="voiceTranscript" class="voice-transcript"></div>
+    </div>
+
+    <div class="voice-controls">
+      <button id="voiceToggleListenBtn" class="voice-action-primary" type="button">Parler</button>
+      <button id="voiceStopSpeakBtn" class="voice-action-secondary" type="button" hidden>Interrompre</button>
+    </div>
+  </div>
+
+  <!-- ==================== Project Create/Edit Modal ==================== -->
+  <div id="projectBackdrop" class="modal-backdrop" hidden>
+    <div class="modal-dialog modal-dialog-sm" role="dialog" aria-modal="true" aria-labelledby="projectModalTitle">
+      <div class="modal-header">
+        <h3 id="projectModalTitle" class="modal-title">Nouveau projet</h3>
+        <button id="projectCloseBtn" class="icon-btn" type="button" aria-label="Fermer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body project-form">
+        <div class="setting-field">
+          <label class="setting-label" for="projectNameInput">Nom du projet</label>
+          <input id="projectNameInput" class="dialog-input" type="text" maxlength="80" placeholder="Ex. : Optimisation Vulkan Mali">
+        </div>
+        <div class="setting-field">
+          <label class="setting-label" for="projectDescInput">Description</label>
+          <input id="projectDescInput" class="dialog-input" type="text" maxlength="160" placeholder="Objectif ou contexte court">
+        </div>
+        <div class="setting-field">
+          <label class="setting-label" for="projectModelSelect">Modèle local par défaut</label>
+          <select id="projectModelSelect" class="setting-select"></select>
+        </div>
+        <div class="setting-field">
+          <label class="setting-label" for="projectSysInput">Instructions système du projet</label>
+          <textarea id="projectSysInput" class="setting-textarea" rows="4" placeholder="Consignes appliquées automatiquement à chaque conversation de ce projet."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="projectCancelBtn" class="btn-secondary" type="button">Annuler</button>
+        <button id="projectSaveBtn" class="btn-primary" type="button">Enregistrer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Artifact Preview Modal ==================== -->
+  <div id="artifactBackdrop" class="modal-backdrop" hidden>
+    <div class="modal-dialog artifact-dialog" role="dialog" aria-modal="true" aria-labelledby="artifactModalTitle">
+      <div class="modal-header">
+        <h3 id="artifactModalTitle" class="modal-title">Artéfact</h3>
+        <div class="artifact-header-actions">
+          <button id="artifactCopyBtn" class="btn-secondary btn-sm" type="button">Copier</button>
+          <button id="artifactDownloadBtn" class="btn-secondary btn-sm" type="button">Télécharger</button>
+          <button id="artifactCloseBtn" class="icon-btn" type="button" aria-label="Fermer">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="artifactPreviewBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== Settings Modal ==================== -->
+  <div id="settingsBackdrop" class="modal-backdrop" hidden>
+    <div id="settingsModal" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-header">
+        <h2 id="settingsTitle" class="modal-title">Paramètres</h2>
+        <button id="settingsCloseBtn" class="icon-btn" type="button" aria-label="Fermer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-tabs" role="tablist">
+        <button type="button" class="modal-tab is-active" data-tab="appearance" role="tab" aria-selected="true">Apparence</button>
+        <button type="button" class="modal-tab" data-tab="generation" role="tab" aria-selected="false">Génération</button>
+        <button type="button" class="modal-tab" data-tab="engine" role="tab" aria-selected="false">Moteur &amp; Données</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="tab-panel is-active" data-panel="appearance">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Thème</div>
+              <div class="setting-desc">Noir &amp; anthracite (défaut mobile) ou clair</div>
+            </div>
+            <div class="seg-control" id="settingThemeSeg">
+              <button type="button" class="seg-btn" data-val="dark">Sombre</button>
+              <button type="button" class="seg-btn" data-val="light">Clair</button>
+              <button type="button" class="seg-btn" data-val="system">Système</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Police des réponses</div>
+              <div class="setting-desc">Sans-serif moderne ou serif</div>
+            </div>
+            <div class="seg-control" id="settingFontSeg">
+              <button type="button" class="seg-btn" data-val="sans">Sans-serif</button>
+              <button type="button" class="seg-btn" data-val="serif">Serif</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Entrée pour envoyer</div>
+              <div class="setting-desc">Shift+Entrée insère un saut de ligne</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="settingEnterSend">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Afficher les métriques réelles</div>
+              <div class="setting-desc">Modèle, vitesse (tok/s) et réutilisation KV</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="settingShowStats">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="generation">
+          <div class="setting-field">
+            <label class="setting-label" for="settingSystemPrompt">Instructions système (optionnel)</label>
+            <textarea id="settingSystemPrompt" class="setting-textarea" rows="3" placeholder="Ex. : Réponds de manière précise, concise et structurée en français."></textarea>
+          </div>
+
+          <div class="setting-grid">
+            <div class="setting-slider-row">
+              <div class="slider-top">
+                <label for="settingTemp">Température</label>
+                <span id="valTemp" class="slider-val">0.70</span>
+              </div>
+              <input id="settingTemp" type="range" min="0" max="1.5" step="0.05">
+            </div>
+
+            <div class="setting-slider-row">
+              <div class="slider-top">
+                <label for="settingTopP">Top-p (nucleus)</label>
+                <span id="valTopP" class="slider-val">0.95</span>
+              </div>
+              <input id="settingTopP" type="range" min="0.1" max="1.0" step="0.01">
+            </div>
+
+            <div class="setting-slider-row">
+              <div class="slider-top">
+                <label for="settingTopK">Top-k (0 = désactivé)</label>
+                <span id="valTopK" class="slider-val">0</span>
+              </div>
+              <input id="settingTopK" type="range" min="0" max="100" step="1">
+            </div>
+
+            <div class="setting-slider-row">
+              <div class="slider-top">
+                <label for="settingRepeatPen">Pénalité de répétition</label>
+                <span id="valRepeatPen" class="slider-val">1.05</span>
+              </div>
+              <input id="settingRepeatPen" type="range" min="1.0" max="1.3" step="0.01">
+            </div>
+
+            <div class="setting-slider-row">
+              <div class="slider-top">
+                <label for="settingMaxTokens">Tokens maximum par réponse</label>
+                <span id="valMaxTokens" class="slider-val">1024</span>
+              </div>
+              <input id="settingMaxTokens" type="range" min="128" max="4096" step="64">
+            </div>
+
+            <div class="setting-slider-row">
+              <div class="slider-top">
+                <label for="settingPresencePen">Pénalité de présence</label>
+                <span id="valPresencePen" class="slider-val">0.00</span>
+              </div>
+              <input id="settingPresencePen" type="range" min="0" max="2.0" step="0.05">
+            </div>
+          </div>
+
+          <div class="setting-actions-bar">
+            <button id="resetSamplingBtn" class="btn-secondary" type="button">Réinitialiser les valeurs par défaut</button>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="engine">
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Longueur de contexte (KV Cache)</div>
+              <div class="setting-desc">Appliquée au rechargement du modèle actif</div>
+            </div>
+            <select id="settingCtxSelect" class="setting-select" aria-label="Longueur de contexte">
+              <option value="2048">2 048 tokens</option>
+              <option value="4096">4 096 tokens</option>
+              <option value="8192">8 192 tokens</option>
+              <option value="16384">16 384 tokens</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Réinitialiser le KV Cache GPU</div>
+              <div class="setting-desc">Vide le préfixe en cache sans supprimer l'historique</div>
+            </div>
+            <button id="resetKvBtn" class="btn-secondary" type="button">Vider KV Cache</button>
+          </div>
+
+          <div class="engine-telemetry-box" id="engineTelemetryBox"></div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Exporter toutes les conversations</div>
+              <div class="setting-desc">Sauvegarde complète au format JSON</div>
+            </div>
+            <button id="exportAllBtn" class="btn-secondary" type="button">Exporter JSON</button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label">Supprimer tout l'historique</div>
+              <div class="setting-desc">Efface les conversations locales (irréversible)</div>
+            </div>
+            <button id="clearAllChatsBtn" class="btn-danger" type="button">Tout effacer</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Rename / Confirm Dialog ==================== -->
+  <div id="dialogBackdrop" class="modal-backdrop" hidden>
+    <div id="dialogBox" class="modal-dialog modal-dialog-sm" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+      <div class="modal-header">
+        <h3 id="dialogTitle" class="modal-title">Renommer la conversation</h3>
+        <button id="dialogCloseBtn" class="icon-btn" type="button" aria-label="Fermer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="dialogMessage" class="dialog-message" hidden></p>
+        <input id="dialogInput" class="dialog-input" type="text" maxlength="120" hidden>
+      </div>
+      <div class="modal-footer">
+        <button id="dialogCancelBtn" class="btn-secondary" type="button">Annuler</button>
+        <button id="dialogConfirmBtn" class="btn-primary" type="button">Confirmer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast feedback region -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

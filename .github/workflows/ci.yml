@@ -46,12 +46,25 @@ jobs:
           sys.path.insert(0, "packer")
           import pack_qwen3 as p3
           import pack_qwen4 as p4
+          import pack_minicpm5 as pm5
 
-          # 1. Verify Q4_0 quantize round-trip (pack_qwen3)
+          # 1. Verify Q4_0 quantize round-trip (pack_qwen3 & pack_minicpm5)
           rng = np.random.default_rng(7)
           w = rng.normal(0.0, 0.2, (32, 64)).astype(np.float32)
           packed, scales = p3.quantize_q4_0_split(w)
           assert packed.shape == (32, 2, 4) and scales.shape == (32, 2)
+          pq4, sq4 = pm5.quantize_q4_0_split(w)
+          assert np.array_equal(pq4, packed) and np.array_equal(sq4, scales)
+
+          # 1b. Verify Q8_0 even/odd SDOT quantize round-trip (pack_minicpm5)
+          pq8, sq8 = pm5.quantize_q8_0_split(w)
+          assert pq8.shape == (32, 2, 8) and sq8.shape == (32, 2)
+          q8_bytes = pq8.view(np.int8).reshape(32, 2, 4, 8)
+          rec = np.zeros((32, 2, 4, 8), dtype=np.float32)
+          rec[..., 0::2] = q8_bytes[..., 0:4]
+          rec[..., 1::2] = q8_bytes[..., 4:8]
+          rec = (rec.reshape(32, 2, 32) * sq8.astype(np.float32)[..., None]).reshape(32, 64)
+          assert float(np.max(np.abs(rec - w))) < 0.01, "Q8_0 round-trip error too large"
 
           # 2. Verify lossless GGML Q4_0 -> MALI split repacker (pack_qwen4)
           M, K = 32, 64
@@ -97,8 +110,47 @@ jobs:
           print("Packer offline checks passed.")
           EOF
 
-      - name: Compile all 20 Vulkan 1.3 shaders and C11 binaries (-Werror)
+      - name: Compile all Vulkan 1.3 shaders and C11 binaries (-Werror)
         run: |
           make clean
           make CFLAGS="-std=c11 -O3 -Wall -Wextra -Werror"
           ls -lh mali-llm bench_q4 shaders/*.spv
+
+  android-app:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install glslc for Vulkan 1.3 shaders
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc make
+
+      - name: Compile SPIR-V shaders into Android APK assets
+        run: |
+          mkdir -p app/src/main/assets/shaders
+          make $(grep -o 'shaders/[a-zA-Z0-9_]*\.spv' Makefile | tr '\n' ' ')
+          cp -f shaders/*.spv app/src/main/assets/shaders/
+          ls -la app/src/main/assets/shaders/ | wc -l
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Kotlin unit tests and build Android Debug APK (arm64-v8a NDK + Vulkan)
+        run: |
+          chmod +x gradlew
+          ./gradlew :core:model:test testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mali-llm-android-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

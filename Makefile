@@ -4,17 +4,31 @@ LDFLAGS = -lvulkan -lm -lpthread
 
 SHADERS = shaders/matvec_q4.spv \
           shaders/matvec_q4_wide.spv \
+          shaders/matvec_q4_sdot.spv \
+          shaders/matvec_q4_sdot_wide.spv \
+          shaders/matvec_q4_sdot_swiglu_wide.spv \
+          shaders/matvec_q4_swiglu.spv \
           shaders/matvec_q4_off.spv \
+          shaders/matvec_q8.spv \
+          shaders/matvec_q8_wide.spv \
+          shaders/matvec_q8_swiglu.spv \
+          shaders/matvec_q8_swiglu_wide.spv \
           shaders/quantize_q8.spv \
           shaders/matmul_q4.spv \
+          shaders/matmul_q4_fast.spv \
+          shaders/matmul_q8.spv \
           shaders/rmsnorm.spv \
           shaders/rope.spv \
+          shaders/rope_kv.spv \
           shaders/add_rmsnorm.spv \
+          shaders/add_rmsnorm_q8.spv \
           shaders/qknorm_rope.spv \
           shaders/attn_gqa.spv \
           shaders/attn_gqa_split.spv \
+          shaders/attn_gqa_split8.spv \
           shaders/attn_gqa_reduce.spv \
           shaders/swiglu.spv \
+          shaders/swiglu_q8.spv \
           shaders/deltanet.spv \
           shaders/qsa_index.spv \
           shaders/qsa_attn.spv \
@@ -31,6 +45,8 @@ SRCS    = src/vk_ctx.c \
           src/tokenizer.c \
           src/model_qwen3.c \
           src/model_qwen4.c \
+          src/model_minicpm5.c \
+          src/model_manager.c \
           src/server.c \
           src/main.c
 
@@ -42,6 +58,8 @@ HEADERS = src/vk_ctx.h \
           src/tokenizer.h \
           src/model_qwen3.h \
           src/model_qwen4.h \
+          src/model_minicpm5.h \
+          src/model_manager.h \
           src/server.h
 
 OBJS    = $(SRCS:.c=.o)

@@ -1,0 +1,101 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+// Fused Q4_0 gate_proj + up_proj + SwiGLU (silu(gate) * up) for Mali-G720 decode.
+// Reads x[] once into registers, computes 2 rows of gate and 2 rows of up per subgroup,
+// eliminating 42 dispatches, 42 full barriers, and 42x gate/up DRAM round-trips per token!
+// Dispatch: gx = 1, gy = (M + 1) / 2, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint num_blocks;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer GateQBuf  { uvec4     gate_q[]; };
+layout(std430, binding = 1) readonly  buffer GateSBuf  { float16_t gate_s[]; };
+layout(std430, binding = 2) readonly  buffer UpQBuf    { uvec4     up_q[]; };
+layout(std430, binding = 3) readonly  buffer UpSBuf    { float16_t up_s[]; };
+layout(std430, binding = 4) readonly  buffer InputBuf  { vec4      x[]; };
+layout(std430, binding = 5) writeonly buffer OutputBuf { float     y[]; };
+
+float16_t dot_u32_f16(uint p, f16vec4 a, f16vec4 b) {
+    f16vec4 w0 = f16vec4(
+        float16_t((p >>  0u) & 0xFu),
+        float16_t((p >>  4u) & 0xFu),
+        float16_t((p >>  8u) & 0xFu),
+        float16_t((p >> 12u) & 0xFu)
+    );
+    f16vec4 w1 = f16vec4(
+        float16_t((p >> 16u) & 0xFu),
+        float16_t((p >> 20u) & 0xFu),
+        float16_t((p >> 24u) & 0xFu),
+        float16_t((p >> 28u) & 0xFu)
+    );
+    return dot(w0, a) + dot(w1, b);
+}
+
+void main() {
+    uint base_row = gl_WorkGroupID.y * 2u;
+    uint lane = gl_LocalInvocationID.x;
+    vec2 acc_g = vec2(0.0);
+    vec2 acc_u = vec2(0.0);
+
+    for (uint b = lane; b < pc.num_blocks; b += 16u) {
+        uint xb = b * 8u;
+        f16vec4 x0 = f16vec4(x[xb + 0u]); f16vec4 x1 = f16vec4(x[xb + 1u]);
+        f16vec4 x2 = f16vec4(x[xb + 2u]); f16vec4 x3 = f16vec4(x[xb + 3u]);
+        f16vec4 x4 = f16vec4(x[xb + 4u]); f16vec4 x5 = f16vec4(x[xb + 5u]);
+        f16vec4 x6 = f16vec4(x[xb + 6u]); f16vec4 x7 = f16vec4(x[xb + 7u]);
+
+        f16vec4 mx = max(max(max(abs(x0), abs(x1)), max(abs(x2), abs(x3))),
+                         max(max(abs(x4), abs(x5)), max(abs(x6), abs(x7))));
+        float16_t bmax = max(max(mx.x, mx.y), max(mx.z, mx.w));
+        float bx_scale = 1.0;
+        if (bmax > float16_t(128.0)) {
+            bx_scale = float(bmax) * (1.0 / 128.0);
+            float16_t inv_bx = float16_t(1.0 / bx_scale);
+            x0 *= inv_bx; x1 *= inv_bx; x2 *= inv_bx; x3 *= inv_bx;
+            x4 *= inv_bx; x5 *= inv_bx; x6 *= inv_bx; x7 *= inv_bx;
+        }
+
+        f16vec4 xs = (x0 + x1) + (x2 + x3) + (x4 + x5) + (x6 + x7);
+        float16_t x_bias = float16_t(8.0) * ((xs.x + xs.y) + (xs.z + xs.w));
+
+        for (uint i = 0u; i < 2u; i++) {
+            uint row = base_row + i;
+            if (row < pc.M) {
+                uint idx = row * pc.num_blocks + b;
+                uvec4 qg = gate_q[idx];
+                float16_t sg = dot_u32_f16(qg.x, x0, x1)
+                             + dot_u32_f16(qg.y, x2, x3)
+                             + dot_u32_f16(qg.z, x4, x5)
+                             + dot_u32_f16(qg.w, x6, x7)
+                             - x_bias;
+                acc_g[i] += (float(sg) * float(gate_s[idx])) * bx_scale;
+
+                uvec4 qu = up_q[idx];
+                float16_t su = dot_u32_f16(qu.x, x0, x1)
+                             + dot_u32_f16(qu.y, x2, x3)
+                             + dot_u32_f16(qu.z, x4, x5)
+                             + dot_u32_f16(qu.w, x6, x7)
+                             - x_bias;
+                acc_u[i] += (float(su) * float(up_s[idx])) * bx_scale;
+            }
+        }
+    }
+
+    acc_g = subgroupAdd(acc_g);
+    acc_u = subgroupAdd(acc_u);
+
+    if (lane == 0u) {
+        for (uint i = 0u; i < 2u; i++) {
+            if (base_row + i < pc.M) {
+                float g = acc_g[i];
+                y[base_row + i] = (g / (1.0 + exp(-g))) * acc_u[i];
+            }
+        }
+    }
+}

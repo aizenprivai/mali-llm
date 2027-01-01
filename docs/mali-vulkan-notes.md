@@ -51,3 +51,21 @@ Practical hardware and driver findings observed directly on a **Xiaomi 15T** (Di
 
 - **UTF-8 split tokens:** Byte-level BPE frequently splits 4-byte UTF-8 sequences (e.g., emojis) across adjacent token IDs. Emitting raw incomplete bytes per SSE event causes browsers to render `` replacement characters. `src/server.c` (`utf8_complete_len`) holds 1–3 trailing incomplete continuation bytes until the codepoint completes, flushing any remainder on `done`.
 - **Browser compositing contention:** Updating the DOM on every token triggers Android browser GPU compositing against Mali-G720 compute queues. Batching SSE token text in JS via `setTimeout(..., 70)` + `requestAnimationFrame` (flushing immediately on `done`) reduces UI contention while keeping streaming responsive.
+
+---
+
+## 7. MiniCPM5-2B Silicon Findings: `SDOT` Decode + `x_bias` Identity + `add_rmsnorm_q8` + GQA-8 FlashDecoding
+
+Empirical profiling of real `openbmb/MiniCPM5-2B` (`42` layers, `D=2048`, `FFN=6144`, `16Q/2KV` GQA 8:1) on Mali-G720 MC7 revealed four major Valhall-specific findings:
+
+1. **`f16vec4` Q4_0 nibble extraction is ALU-bound on Mali-G720, whereas hardware `SDOT` saturates LPDDR5X (`54–63 GB/s`):**
+   - Extracting 32 4-bit nibbles via shifts/masks/casts to `f16vec4` takes ~104 ALU ops per 18-byte weight block (~6.5 ops/byte), capping narrow `f16vec4` decode at `14.17 tok/s` (`~22 GB/s`).
+   - Switching decode to **Split-K=4 hardware `SDOT` (`matvec_q4_sdot_wide.comp`)** using the exact integer identity $\langle u - 8, x \rangle = \langle u, x \rangle - 8 \sum x$ (since unsigned nibbles $u \in [0..15]$ are identical as signed `int8`, eliminating `+ 0x78787878 ^ 0x80808080` completely!) drops ALU work to 12 bitops + 8 `SDOT` per 32 weights, jumping `Q4_0` decode from **`14.17 → 23.3–24.1 tok/s`** (`1.70×` faster wall, **`37.1 ms/tok`** pure GPU!).
+   - Applying the same `x_bias` identity to batched prefill (`matmul_q4_fast.comp`) removes 128 integer ops/block/subgroup and lifts prefill from **`132.5 → 151.7 tok/s`** (`+14.6%`).
+2. **Fused `add_rmsnorm_q8.comp` & `swiglu_q8.comp` eliminate 85–127 dispatches & barriers:**
+   - Having `add_rmsnorm_q8.comp` quantize the normalized vector directly to block-major even/odd `Q8_0` eliminates 85 `quantize_q8` dispatches, 85 full-GPU `VkMemoryBarrier`s, and 85 `b_xb` round-trips per token (both decode and prefill).
+   - `swiglu_q8.comp` eliminates 42 dispatches, 42 barriers, and 63 MB of intermediate `b_gate` traffic per `T=64` prefill chunk.
+3. **GQA 8:1 FlashDecoding (`attn_gqa_split8.comp`, `16 × 8` = 128 threads/WG):**
+   - Putting all 8 query heads in one workgroup sharing 1 KV head in L1 cache and splitting across up to 32 sequence chunks cut 3,800-token attention latency **`19.7×`** (`252.55 ms → 12.84 ms`), lifting 4K-context decode from `2.97 → 13.10 tok/s`.
+4. **`MADV_RANDOM` on CPU-`mmap`'d FP16 `embed_tokens` (`535 MB`):**
+   - Without `MADV_RANDOM`, random token ID lookups trigger Linux's 128 KB sequential readahead on UFS 4.1 (`3.88 ms/tok` cold page faults). Marking the embedding slice `MADV_RANDOM` cut cold `embed_lookup` latency `3.1×` (`3.88 → 1.25 ms/tok`) and avoided page-cache thrashing.

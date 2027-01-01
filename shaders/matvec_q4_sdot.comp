@@ -1,0 +1,71 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#extension GL_EXT_integer_dot_product : enable
+
+// Ultra-lean Hardware SDOT (dotPacked4x8EXT) Q4_0 x Q8_0 Decode MatVec for Mali-G720 MC7.
+// Exploits exact identity: dot(nibble - 8, x_i8) = dot(nibble, x_i8) - 8 * sum(x_i8),
+// since nibble in [0..15] is identical as signed int8! Only 12 bitops + 8 SDOT per 32 weights!
+// 1 subgroup (16 lanes) computes 4 output rows at once.
+// Dispatch: gx = 1, gy = (M + 3) / 4, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint num_blocks;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QuantsBuf  { uvec4     quants[]; };
+layout(std430, binding = 1) readonly  buffer ScalesBuf  { float16_t scales[]; };
+layout(std430, binding = 2) readonly  buffer XQ8Buf     { uvec4     xq8[]; };     // [num_blocks, 2]
+layout(std430, binding = 3) readonly  buffer XScalesBuf { float     xscales[]; }; // [num_blocks]
+layout(std430, binding = 4) writeonly buffer OutputBuf  { float     y[]; };
+
+void main() {
+    uint base_row = gl_WorkGroupID.y * 4u;
+    uint lane = gl_LocalInvocationID.x;
+    vec4 acc = vec4(0.0);
+    const int ones = 0x01010101;
+    const uint mask = 0x0F0F0F0Fu;
+
+    for (uint b = lane; b < pc.num_blocks; b += 16u) {
+        uvec4 xa = xq8[b * 2u + 0u];
+        uvec4 xb = xq8[b * 2u + 1u];
+        float xs = xscales[b];
+
+        int x_sum = dotPacked4x8EXT(ones, int(xa.x)) + dotPacked4x8EXT(ones, int(xa.y))
+                  + dotPacked4x8EXT(ones, int(xa.z)) + dotPacked4x8EXT(ones, int(xa.w))
+                  + dotPacked4x8EXT(ones, int(xb.x)) + dotPacked4x8EXT(ones, int(xb.y))
+                  + dotPacked4x8EXT(ones, int(xb.z)) + dotPacked4x8EXT(ones, int(xb.w));
+        int x_bias = x_sum << 3;
+
+        for (uint i = 0u; i < 4u; i++) {
+            uint row = base_row + i;
+            if (row < pc.M) {
+                uint idx = row * pc.num_blocks + b;
+                uvec4 q = quants[idx];
+                int d = dotPacked4x8EXT(int(q.x & mask), int(xa.x))
+                      + dotPacked4x8EXT(int((q.x >> 4u) & mask), int(xa.y))
+                      + dotPacked4x8EXT(int(q.y & mask), int(xa.z))
+                      + dotPacked4x8EXT(int((q.y >> 4u) & mask), int(xa.w))
+                      + dotPacked4x8EXT(int(q.z & mask), int(xb.x))
+                      + dotPacked4x8EXT(int((q.z >> 4u) & mask), int(xb.y))
+                      + dotPacked4x8EXT(int(q.w & mask), int(xb.z))
+                      + dotPacked4x8EXT(int((q.w >> 4u) & mask), int(xb.w))
+                      - x_bias;
+                acc[i] += float(d) * (float(scales[idx]) * xs);
+            }
+        }
+    }
+
+    acc = subgroupAdd(acc);
+
+    if (lane == 0u) {
+        for (uint i = 0u; i < 4u; i++) {
+            if (base_row + i < pc.M) {
+                y[base_row + i] = acc[i];
+            }
+        }
+    }
+}

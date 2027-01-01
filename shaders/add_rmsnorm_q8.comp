@@ -1,0 +1,123 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+
+// Fused Residual Add + RMSNorm + Block-Major Even/Odd Q8_0 Activation Quantizer!
+// Eliminates 85 quantize_q8 dispatches, 85 full-GPU VkMemoryBarriers, and 85x b_xb DRAM
+// round-trips per token across both SDOT decode (T=1) and SDOT batched prefill (T=2..64).
+// 8 subgroups x 16 lanes = 128 threads/WG; Dispatch: gx = batch_size (T), gy = 1, gz = 1.
+// mode == 0: q8(rmsnorm(x[tok], w))                     (x unchanged)
+// mode == 1: x[tok] += r[tok]; q8(rmsnorm(x[tok], w))
+// mode == 2: x[tok] += r[tok]                           (plain residual add)
+// mode == 3: x[tok_off] += r[tok_off]; q8(rmsnorm(x[tok_off], w)) -> T_out=1, tok_out=0
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint  dim;
+    float eps;
+    uint  mode;
+    uint  tok_off;
+    uint  T;
+} pc;
+
+layout(std430, binding = 0)           buffer XBuf       { vec4  x[]; };
+layout(std430, binding = 1) readonly  buffer RBuf       { vec4  r[]; };
+layout(std430, binding = 2) readonly  buffer WBuf       { vec4  w[]; };
+layout(std430, binding = 3) writeonly buffer OutQ8Buf   { uvec4 xq8[]; };     // [num_blocks, T_out, 2]
+layout(std430, binding = 4) writeonly buffer OutScBuf   { float xscales[]; }; // [num_blocks, T_out]
+
+shared float s_partial[8];
+shared float s_inv_rms;
+
+uint pack4_s8(float a, float b, float c, float d, float inv_s) {
+    uint b0 = uint(clamp(int(round(a * inv_s)), -127, 127)) & 0xFFu;
+    uint b1 = uint(clamp(int(round(b * inv_s)), -127, 127)) & 0xFFu;
+    uint b2 = uint(clamp(int(round(c * inv_s)), -127, 127)) & 0xFFu;
+    uint b3 = uint(clamp(int(round(d * inv_s)), -127, 127)) & 0xFFu;
+    return b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+}
+
+void main() {
+    uint tok   = gl_WorkGroupID.x + pc.tok_off;
+    uint tid   = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    uint sg_id = gl_LocalInvocationID.y;
+    uint lane  = gl_LocalInvocationID.x;
+    uint dim4  = pc.dim >> 2u;
+    uint base4 = tok * dim4;
+
+    if (pc.mode == 2u) {
+        for (uint i = tid; i < dim4; i += 128u) {
+            x[base4 + i] = x[base4 + i] + r[base4 + i];
+        }
+        return;
+    }
+
+    float ss = 0.0;
+    if (pc.mode == 1u || pc.mode == 3u) {
+        for (uint i = tid; i < dim4; i += 128u) {
+            vec4 v = x[base4 + i] + r[base4 + i];
+            x[base4 + i] = v;
+            ss += dot(v, v);
+        }
+    } else {
+        for (uint i = tid; i < dim4; i += 128u) {
+            vec4 v = x[base4 + i];
+            ss += dot(v, v);
+        }
+    }
+
+    ss = subgroupAdd(ss);
+    if (lane == 0u) s_partial[sg_id] = ss;
+    barrier();
+
+    if (sg_id == 0u) {
+        float val = (lane < 8u) ? s_partial[lane] : 0.0;
+        float total_ss = subgroupAdd(val);
+        if (lane == 0u) {
+            s_inv_rms = inversesqrt(total_ss / float(pc.dim) + pc.eps);
+        }
+    }
+    barrier();
+
+    float inv_rms    = s_inv_rms;
+    uint  num_blocks = pc.dim >> 5u;
+    uint  T_out      = (pc.mode == 3u) ? 1u : pc.T;
+    uint  tok_out    = (pc.mode == 3u) ? 0u : gl_WorkGroupID.x;
+
+    // Each thread quantizes one 32-element (8 vec4) block directly from L1-resident x[] and w[]!
+    for (uint b = tid; b < num_blocks; b += 128u) {
+        uint off4 = b * 8u;
+        vec4 v0 = (x[base4 + off4 + 0u] * inv_rms) * w[off4 + 0u];
+        vec4 v1 = (x[base4 + off4 + 1u] * inv_rms) * w[off4 + 1u];
+        vec4 v2 = (x[base4 + off4 + 2u] * inv_rms) * w[off4 + 2u];
+        vec4 v3 = (x[base4 + off4 + 3u] * inv_rms) * w[off4 + 3u];
+        vec4 v4 = (x[base4 + off4 + 4u] * inv_rms) * w[off4 + 4u];
+        vec4 v5 = (x[base4 + off4 + 5u] * inv_rms) * w[off4 + 5u];
+        vec4 v6 = (x[base4 + off4 + 6u] * inv_rms) * w[off4 + 6u];
+        vec4 v7 = (x[base4 + off4 + 7u] * inv_rms) * w[off4 + 7u];
+
+        vec4 mx = max(max(max(abs(v0), abs(v1)), max(abs(v2), abs(v3))),
+                      max(max(abs(v4), abs(v5)), max(abs(v6), abs(v7))));
+        float bmax = max(max(mx.x, mx.y), max(mx.z, mx.w));
+        float scale = bmax * (1.0 / 127.0);
+        float inv_s = (bmax > 0.0) ? (127.0 / bmax) : 0.0;
+
+        uvec4 qa = uvec4(
+            pack4_s8(v0.x, v0.z, v1.x, v1.z, inv_s),
+            pack4_s8(v0.y, v0.w, v1.y, v1.w, inv_s),
+            pack4_s8(v2.x, v2.z, v3.x, v3.z, inv_s),
+            pack4_s8(v2.y, v2.w, v3.y, v3.w, inv_s)
+        );
+        uvec4 qb = uvec4(
+            pack4_s8(v4.x, v4.z, v5.x, v5.z, inv_s),
+            pack4_s8(v4.y, v4.w, v5.y, v5.w, inv_s),
+            pack4_s8(v6.x, v6.z, v7.x, v7.z, inv_s),
+            pack4_s8(v6.y, v6.w, v7.y, v7.w, inv_s)
+        );
+
+        uint dst = b * T_out + tok_out;
+        xq8[dst * 2u + 0u] = qa;
+        xq8[dst * 2u + 1u] = qb;
+        xscales[dst]       = scale;
+    }
+}

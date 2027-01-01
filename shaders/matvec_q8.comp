@@ -1,0 +1,62 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#extension GL_EXT_integer_dot_product : enable
+
+// Native hardware SDOT (dotPacked4x8EXT) Q8_0 x Q8_0 MatVec for Mali-G720 MC7.
+// Weights and quantized activations share identical even/odd int8x4 layout -> ZERO unpacking!
+// 1 subgroup (16 lanes) computes 4 output rows at once.
+// Dispatch: gx = 1, gy = (M + 3) / 4, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint num_blocks;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer QuantsBuf  { uvec4     quants[]; };  // [M, num_blocks, 2]
+layout(std430, binding = 1) readonly  buffer ScalesBuf  { float16_t scales[]; };  // [M, num_blocks]
+layout(std430, binding = 2) readonly  buffer XQ8Buf     { uvec4     xq8[]; };     // [num_blocks, 2]
+layout(std430, binding = 3) readonly  buffer XScalesBuf { float     xscales[]; }; // [num_blocks]
+layout(std430, binding = 4) writeonly buffer OutputBuf  { float     y[]; };
+
+void main() {
+    uint base_row = gl_WorkGroupID.y * 4u;
+    uint lane = gl_LocalInvocationID.x;
+    vec4 acc = vec4(0.0);
+
+    for (uint b = lane; b < pc.num_blocks; b += 16u) {
+        uvec4 xa = xq8[b * 2u + 0u];
+        uvec4 xb = xq8[b * 2u + 1u];
+        float xs = xscales[b];
+
+        for (uint i = 0u; i < 4u; i++) {
+            uint row = base_row + i;
+            if (row < pc.M) {
+                uint idx = row * pc.num_blocks + b;
+                uvec4 wa = quants[idx * 2u + 0u];
+                uvec4 wb = quants[idx * 2u + 1u];
+                int d = dotPacked4x8EXT(int(wa.x), int(xa.x))
+                      + dotPacked4x8EXT(int(wa.y), int(xa.y))
+                      + dotPacked4x8EXT(int(wa.z), int(xa.z))
+                      + dotPacked4x8EXT(int(wa.w), int(xa.w))
+                      + dotPacked4x8EXT(int(wb.x), int(xb.x))
+                      + dotPacked4x8EXT(int(wb.y), int(xb.y))
+                      + dotPacked4x8EXT(int(wb.z), int(xb.z))
+                      + dotPacked4x8EXT(int(wb.w), int(xb.w));
+                acc[i] += float(d) * (float(scales[idx]) * xs);
+            }
+        }
+    }
+
+    acc = subgroupAdd(acc);
+
+    if (lane == 0u) {
+        for (uint i = 0u; i < 4u; i++) {
+            if (base_row + i < pc.M) {
+                y[base_row + i] = acc[i];
+            }
+        }
+    }
+}

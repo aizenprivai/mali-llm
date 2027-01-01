@@ -1,0 +1,96 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#extension GL_EXT_integer_dot_product : enable
+
+// Split-K=4 Hardware SDOT Fused Q4_0 gate_proj + up_proj + SwiGLU for Mali-G720 MC7.
+// 4 subgroups x 16 lanes = 64 threads/WG -> for K=2048 (64 blocks), every thread processes
+// exactly 1 block with ZERO loop overhead, sharing xq8[] and x_bias across gate & up rows!
+// Eliminates 42 dispatches, 42 full barriers, and 42x gate/up DRAM round-trips per token.
+// Dispatch: gx = 1, gy = (M + 1) / 2, gz = 1.
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint num_blocks;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer GateQBuf   { uvec4     gate_q[]; };
+layout(std430, binding = 1) readonly  buffer GateSBuf   { float16_t gate_s[]; };
+layout(std430, binding = 2) readonly  buffer UpQBuf     { uvec4     up_q[]; };
+layout(std430, binding = 3) readonly  buffer UpSBuf     { float16_t up_s[]; };
+layout(std430, binding = 4) readonly  buffer XQ8Buf     { uvec4     xq8[]; };
+layout(std430, binding = 5) readonly  buffer XScalesBuf { float     xscales[]; };
+layout(std430, binding = 6) writeonly buffer OutputBuf  { float     y[]; };
+
+shared vec4 s_acc[4]; // .xy = gate[0..1], .zw = up[0..1]
+
+void main() {
+    uint base_row = gl_WorkGroupID.y * 2u;
+    uint lane     = gl_LocalInvocationID.x;
+    uint sg       = gl_LocalInvocationID.y;
+    uint tid      = sg * 16u + lane;
+    vec4 acc      = vec4(0.0);
+    const int  ones = 0x01010101;
+    const uint mask = 0x0F0F0F0Fu;
+
+    for (uint b = tid; b < pc.num_blocks; b += 64u) {
+        uvec4 xa = xq8[b * 2u + 0u];
+        uvec4 xb = xq8[b * 2u + 1u];
+        float xs = xscales[b];
+
+        int x_sum = dotPacked4x8EXT(ones, int(xa.x)) + dotPacked4x8EXT(ones, int(xa.y))
+                  + dotPacked4x8EXT(ones, int(xa.z)) + dotPacked4x8EXT(ones, int(xa.w))
+                  + dotPacked4x8EXT(ones, int(xb.x)) + dotPacked4x8EXT(ones, int(xb.y))
+                  + dotPacked4x8EXT(ones, int(xb.z)) + dotPacked4x8EXT(ones, int(xb.w));
+        int x_bias = x_sum << 3;
+
+        for (uint i = 0u; i < 2u; i++) {
+            uint row = base_row + i;
+            if (row < pc.M) {
+                uint idx = row * pc.num_blocks + b;
+
+                uvec4 qg = gate_q[idx];
+                int dg = dotPacked4x8EXT(int(qg.x & mask), int(xa.x))
+                       + dotPacked4x8EXT(int((qg.x >> 4u) & mask), int(xa.y))
+                       + dotPacked4x8EXT(int(qg.y & mask), int(xa.z))
+                       + dotPacked4x8EXT(int((qg.y >> 4u) & mask), int(xa.w))
+                       + dotPacked4x8EXT(int(qg.z & mask), int(xb.x))
+                       + dotPacked4x8EXT(int((qg.z >> 4u) & mask), int(xb.y))
+                       + dotPacked4x8EXT(int(qg.w & mask), int(xb.z))
+                       + dotPacked4x8EXT(int((qg.w >> 4u) & mask), int(xb.w))
+                       - x_bias;
+                acc[i] += float(dg) * (float(gate_s[idx]) * xs);
+
+                uvec4 qu = up_q[idx];
+                int du = dotPacked4x8EXT(int(qu.x & mask), int(xa.x))
+                       + dotPacked4x8EXT(int((qu.x >> 4u) & mask), int(xa.y))
+                       + dotPacked4x8EXT(int(qu.y & mask), int(xa.z))
+                       + dotPacked4x8EXT(int((qu.y >> 4u) & mask), int(xa.w))
+                       + dotPacked4x8EXT(int(qu.z & mask), int(xb.x))
+                       + dotPacked4x8EXT(int((qu.z >> 4u) & mask), int(xb.y))
+                       + dotPacked4x8EXT(int(qu.w & mask), int(xb.z))
+                       + dotPacked4x8EXT(int((qu.w >> 4u) & mask), int(xb.w))
+                       - x_bias;
+                acc[i + 2u] += float(du) * (float(up_s[idx]) * xs);
+            }
+        }
+    }
+
+    acc = subgroupAdd(acc);
+    if (lane == 0u) s_acc[sg] = acc;
+    barrier();
+
+    if (sg == 0u && lane == 0u) {
+        vec4 tot = s_acc[0] + s_acc[1] + s_acc[2] + s_acc[3];
+        if (base_row + 0u < pc.M) {
+            float g = tot.x;
+            y[base_row + 0u] = (g / (1.0 + exp(-g))) * tot.z;
+        }
+        if (base_row + 1u < pc.M) {
+            float g = tot.y;
+            y[base_row + 1u] = (g / (1.0 + exp(-g))) * tot.w;
+        }
+    }
+}

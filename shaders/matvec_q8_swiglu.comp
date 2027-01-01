@@ -1,0 +1,78 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#extension GL_EXT_integer_dot_product : enable
+
+// Fused Q8_0 SDOT gate_proj + up_proj + SwiGLU (silu(gate) * up) for Mali-G720 decode.
+// Dispatch: gx = 1, gy = (M + 1) / 2, gz = 1.
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint num_blocks;
+} pc;
+
+layout(std430, binding = 0) readonly  buffer GateQBuf   { uvec4     gate_q[]; };
+layout(std430, binding = 1) readonly  buffer GateSBuf   { float16_t gate_s[]; };
+layout(std430, binding = 2) readonly  buffer UpQBuf     { uvec4     up_q[]; };
+layout(std430, binding = 3) readonly  buffer UpSBuf     { float16_t up_s[]; };
+layout(std430, binding = 4) readonly  buffer XQ8Buf     { uvec4     xq8[]; };
+layout(std430, binding = 5) readonly  buffer XScalesBuf { float     xscales[]; };
+layout(std430, binding = 6) writeonly buffer OutputBuf  { float     y[]; };
+
+void main() {
+    uint base_row = gl_WorkGroupID.y * 2u;
+    uint lane = gl_LocalInvocationID.x;
+    vec2 acc_g = vec2(0.0);
+    vec2 acc_u = vec2(0.0);
+
+    for (uint b = lane; b < pc.num_blocks; b += 16u) {
+        uvec4 xa = xq8[b * 2u + 0u];
+        uvec4 xb = xq8[b * 2u + 1u];
+        float xs = xscales[b];
+
+        for (uint i = 0u; i < 2u; i++) {
+            uint row = base_row + i;
+            if (row < pc.M) {
+                uint idx = row * pc.num_blocks + b;
+
+                uvec4 ga = gate_q[idx * 2u + 0u];
+                uvec4 gb = gate_q[idx * 2u + 1u];
+                int dg = dotPacked4x8EXT(int(ga.x), int(xa.x))
+                       + dotPacked4x8EXT(int(ga.y), int(xa.y))
+                       + dotPacked4x8EXT(int(ga.z), int(xa.z))
+                       + dotPacked4x8EXT(int(ga.w), int(xa.w))
+                       + dotPacked4x8EXT(int(gb.x), int(xb.x))
+                       + dotPacked4x8EXT(int(gb.y), int(xb.y))
+                       + dotPacked4x8EXT(int(gb.z), int(xb.z))
+                       + dotPacked4x8EXT(int(gb.w), int(xb.w));
+                acc_g[i] += float(dg) * (float(gate_s[idx]) * xs);
+
+                uvec4 ua = up_q[idx * 2u + 0u];
+                uvec4 ub = up_q[idx * 2u + 1u];
+                int du = dotPacked4x8EXT(int(ua.x), int(xa.x))
+                       + dotPacked4x8EXT(int(ua.y), int(xa.y))
+                       + dotPacked4x8EXT(int(ua.z), int(xa.z))
+                       + dotPacked4x8EXT(int(ua.w), int(xa.w))
+                       + dotPacked4x8EXT(int(ub.x), int(xb.x))
+                       + dotPacked4x8EXT(int(ub.y), int(xb.y))
+                       + dotPacked4x8EXT(int(ub.z), int(xb.z))
+                       + dotPacked4x8EXT(int(ub.w), int(xb.w));
+                acc_u[i] += float(du) * (float(up_s[idx]) * xs);
+            }
+        }
+    }
+
+    acc_g = subgroupAdd(acc_g);
+    acc_u = subgroupAdd(acc_u);
+
+    if (lane == 0u) {
+        for (uint i = 0u; i < 2u; i++) {
+            if (base_row + i < pc.M) {
+                float g = acc_g[i];
+                y[base_row + i] = (g / (1.0 + exp(-g))) * acc_u[i];
+            }
+        }
+    }
+}
