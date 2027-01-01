@@ -18,7 +18,8 @@ class ShaderAssetExtractor(private val context: Context) {
         for (name in assets) {
             val dst = File(shaderDir, name)
             val tmp = File(shaderDir, "$name.tmp")
-            if (!dst.exists() || dst.length() == 0L) {
+            val assetLen = context.assets.openFd("shaders/$name").use { it.length }
+            if (!dst.exists() || dst.length() != assetLen) {
                 context.assets.open("shaders/$name").use { input ->
                     tmp.outputStream().use { out -> input.copyTo(out) }
                 }

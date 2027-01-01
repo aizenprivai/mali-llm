@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -234,7 +235,7 @@ class JniInferenceEngine : InferenceEngine {
             close()
         }
         awaitClose { abortGeneration() }
-    }.flowOn(engineDispatcher)
+    }.buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).flowOn(engineDispatcher)
 
     override suspend fun runBenchmark(prompt: String, genTokens: Int): BenchmarkResult =
         withContext(engineDispatcher) {
